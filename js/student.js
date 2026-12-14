@@ -12,6 +12,11 @@ import { IdeaBoard } from './idea.js';
 import { bookCover, fillCovers } from './covers.js';
 import { validUrl } from './shelf.js';
 
+// The name a student typed on the "Join your class" page, carried to the next page once.
+const typedNameKey = 'bem-join-name';
+const takeTypedName = () => { let n = ''; try { n = sessionStorage.getItem(typedNameKey) || ''; sessionStorage.removeItem(typedNameKey); } catch (e) { /* ignore */ } return n.trim(); };
+const findName = (names, typed) => { const t = typed.toLowerCase().replace(/\s+/g, ' '); return t ? (names || []).find(n => n.toLowerCase().replace(/\s+/g, ' ') === t) || null : null; };
+
 const MESSAGES = {
   NAME_IN_USE: 'Someone is using that name right now. Add the first letter of your last name, like "Emma K".',
   PIN_REQUIRED: 'Type your 4-number code.',
@@ -156,6 +161,7 @@ export async function startStudent(root, code) {
     const ci = await sb.rpc('get_class_info', { p_code: code });
     if (ci.data && ci.data.found) { location.hash = '#/class/' + code; return; }
   }
+  const typed = takeTypedName();
   if (!info.found) return page(h('h1', null, 'Board not found'), h('p', { class: 'lead' }, 'Check the link or the code your teacher sent. Letters and numbers must match.'));
   if (!info.enabled) return page(h('h1', null, info.title), h('div', { class: 'notice' }, 'This board is closed right now. Ask your teacher to open it.'));
   const when = iso => new Date(iso).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
@@ -241,24 +247,33 @@ export async function startStudent(root, code) {
       h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your first name'), name),
       h('div', { class: 'field' }, h('label', { for: 'pin' }, 'PIN (optional)'), pin, h('span', { class: 'hint', id: 'pinhint' }, 'Make a 4-number PIN if you want to come back to your own work later. Remember it!')),
       err, btn);
-    const welcome = saved && saved.name ? h('div', { class: 'welcome' }, h('p', null, `Welcome back, ${saved.name}.`),
+    if (typed) name.value = typed;
+    const welcome = !typed && saved && saved.name ? h('div', { class: 'welcome' }, h('p', null, `Welcome back, ${saved.name}.`),
       h('button', { class: 'btn primary big', onclick: async e => { e.currentTarget.disabled = true; const r = await enter(saved.name, ''); if (r) { toast(r.text, 'bad'); e.currentTarget.disabled = false; } } }, `Continue as ${saved.name}`),
       h('button', { class: 'btn quiet', onclick: () => { try { localStorage.removeItem(saveKey); } catch (e2) { /* ignore */ } welcome.remove(); } }, 'I am someone else')) : null;
     page(heading(), welcome, form);
-    if (!welcome) name.focus();
+    if (typed) pin.focus(); else if (!welcome) name.focus();
   }
 
-  if (info.roster && info.names.length) showNames(); else showTyped();
+  if (info.roster && info.names.length) { const m = findName(info.names, typed); if (m) showCode(m); else showNames(); } else showTyped();
 }
 
 function askCode(root) {
   const input = h('input', { class: 'input big', id: 'cd', maxlength: '12', autocomplete: 'off', autocapitalize: 'characters', placeholder: 'Class code', style: { letterSpacing: '.16em', textTransform: 'uppercase' } });
+  const name = h('input', { class: 'input big', id: 'nm', maxlength: '24', autocomplete: 'off', autocapitalize: 'words', placeholder: 'Your first name' });
   const err = h('p', { class: 'error', role: 'alert' });
-  const form = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); const c = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c.length < 4) { err.textContent = 'Type the code your teacher gave you.'; return; } location.hash = '#/join/' + c; } },
-    h('div', { class: 'field' }, h('label', { for: 'cd' }, 'Board code from your teacher'), input), err,
+  const form = h('form', { novalidate: true, onsubmit: e => {
+      e.preventDefault(); err.textContent = '';
+      const n = name.value.trim().replace(/\s+/g, ' ');
+      if (!n) { err.textContent = MESSAGES.NAME_REQUIRED; name.focus(); return; }
+      const c = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c.length < 4) { err.textContent = 'Type the code your teacher gave you.'; input.focus(); return; }
+      try { sessionStorage.setItem(typedNameKey, n); } catch (e2) { /* ignore */ }
+      location.hash = '#/join/' + c; } },
+    h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your first name'), name),
+    h('div', { class: 'field' }, h('label', { for: 'cd' }, 'Class code from your teacher'), input), err,
     h('button', { class: 'btn primary big', type: 'submit' }, 'Continue'));
   root.replaceChildren(h('div', { class: 'entry student' }, h('div', { class: 'side' }, brand(true), h('h1', null, 'Join your class'), form), h('div', { class: 'art', 'aria-hidden': 'true' }, artSvg())));
-  input.focus();
+  name.focus();
 }
 
 
@@ -404,6 +419,8 @@ export async function startClass(root, classCode) {
     classPoll = setInterval(async () => { if (document.hidden) return; const r = await portal(name, pin); if (r.data && sig(r.data) !== base) { clearInterval(classPoll); showBoards(r.data, name, pin); } }, 60000);
   }
 
+  const typed = takeTypedName(), typedMatch = findName(info.names, typed);
+  if (typedMatch) return showCode(typedMatch);
   if (saved && saved.name && saved.pin) { const r = await portal(saved.name, saved.pin); if (r.data) return showBoards(r.data, saved.name, saved.pin); forget(); }
   showNames();
 }
