@@ -1,0 +1,35 @@
+name: pages-domain-check
+# Temporary (Maya approved 2026-12-14): set and test board.brightengmath.com, then this file is removed.
+on:
+  push:
+    paths: ['.github/workflows/pages-domain.yml']
+  workflow_dispatch:
+permissions:
+  pages: write
+  contents: read
+jobs:
+  domain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: DNS
+        run: dig +short board.brightengmath.com CNAME; dig +short board.brightengmath.com A
+      - name: Pages settings (before)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api repos/${{ github.repository }}/pages --jq '{cname, https_enforced, status, https_certificate}' || true
+      - name: Set custom domain
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api -X PUT repos/${{ github.repository }}/pages -f cname=board.brightengmath.com || true
+      - name: Enforce HTTPS (works once the certificate is issued)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api -X PUT repos/${{ github.repository }}/pages -F https_enforced=true || true
+      - name: Pages settings (after)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api repos/${{ github.repository }}/pages --jq '{cname, https_enforced, status, https_certificate}' || true
+      - name: Live test
+        run: |
+          curl -sSI https://board.brightengmath.com/ | head -5 || true
+          curl -s https://board.brightengmath.com/ | grep -o '<title>.*</title>' || true
+          curl -sSI https://board.brightengmath.com/js/main.js | head -1 || true
+          curl -sSI http://board.brightengmath.com/ | grep -iE '^(HTTP|location)' || true
+          curl -sSI https://bright-engmath.github.io/live-classroom-board/ | grep -iE '^(HTTP|location)' || true
+          curl -sSI https://mayabem.github.io/live-classroom-board/ | grep -iE '^(HTTP|location)' || true
