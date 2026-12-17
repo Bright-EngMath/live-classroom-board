@@ -1276,3 +1276,4 @@ input, textarea, select { font-size: max(16px, 1em); }
 /* iPad portrait and small laptops: the task cards stay wide, the button sits at the right */
 @media (min-width: 561px) { .sh-go { min-width: 132px; } }
 @media (prefers-reduced-motion: reduce) { .sh-task, .sh-go { transition: none; } .sh-task:hover:not(.locked) { transform: none; } }
+.sh-cover .book-ph { font-size: 12px; line-height: 1.25; padding: 6px 5px; overflow: hidden; overflow-wrap: break-word; word-break: normal; hyphens: auto; text-align: center; }

@@ -189,7 +189,7 @@ function appsSection(apps, seenKey) {
     })));
 }
 // the whole page: a slim top bar, a greeting with the count of things to do, then (wide screens: two columns) the work, the board, the games, what was sent
-function homeShell({ name, kicker, boards, apps, appsKey, news = [], asTeacher = false, boardEl = null, onOpen, onRefresh, onNotMe }) {
+export function homeShell({ name, kicker, boards, apps, appsKey, news = [], asTeacher = false, boardEl = null, onOpen, onRefresh, onNotMe }) {
   const todo = boards.filter(b => isTodo(b)).sort(dueSort), done = boards.filter(b => b.status === 'sent' || b.status === 'checked');
   const fresh = boards.filter(b => b.status === 'new' && b.code).length;
   const isFresh = b => (b.status === 'new' && !!b.code) || news.includes(b);
@@ -206,7 +206,7 @@ function homeShell({ name, kicker, boards, apps, appsKey, news = [], asTeacher =
     h('main', { class: 'sh-wrap' },
       h('section', { class: 'sh-hello' }, h('p', { class: 'sh-kicker' }, kicker), h('h1', null, asTeacher ? name : `Hi, ${name}!`), h('p', { class: 'sh-sum' + (todo.length ? '' : ' ok') }, sum)),
       h('div', { class: 'sh-grid' },
-        h('div', { class: 'sh-main' }, todoSec, boardEl ? h('section', { class: 'sh-board', 'aria-label': 'Teacher and student board' }, boardEl) : null),
+        h('div', { class: 'sh-main' }, todoSec, boardEl ? h('section', { class: 'sh-board', 'aria-label': 'Teacher and student board' }, h('h2', { class: 'sh-h sm' }, asTeacher ? `What ${name} wrote for you` : 'Write or draw for your teacher'), boardEl) : null),
         h('div', { class: 'sh-side' }, appsSection(apps, appsKey), doneSec)),
       h('footer', { class: 'sh-foot' }, h('button', { type: 'button', class: 'btn', onclick: onRefresh }, 'Refresh'), onNotMe ? h('button', { type: 'button', class: 'btn quiet', onclick: onNotMe }, 'This is not me') : null)));
 }
@@ -475,7 +475,6 @@ export async function startClass(root, classCode) {
       if (r) toast(r.text, 'bad');
     };
     root.replaceChildren(homeShell({ name: data.name, kicker: data.class, boards: data.boards, apps: data.apps, appsKey: `bem-seen-class-${classCode}-${name}`, news, onOpen, onRefresh: refresh, onNotMe: () => { forget(); showNames(); } }));
-    window.scrollTo(0, 0);
     checkedPopup(news, newsKey);
     fillCovers(sb, data.boards.map(b => b.id));
     // the page notices by itself when the teacher checks something (a quiet look once a minute)
@@ -617,7 +616,6 @@ export async function startMe(root, pageCode, opts = {}) {
     };
     root.replaceChildren(homeShell({ name: data.name, kicker: asTeacher ? `${data.name}'s page` : 'Your page', boards: data.boards, apps: data.apps, appsKey: `bem-seen-${pageCode}`, news, asTeacher,
       boardEl: asTeacher ? ideaReadOnly(data.idea) : ideaPanel(data.idea, pin), onOpen, onRefresh: refresh, onNotMe: asTeacher ? null : () => { forget(); showCode(); } }));
-    window.scrollTo(0, 0);
     checkedPopup(news, newsKey);
     fillCovers(sb, data.boards.map(b => b.id));
     // the page notices by itself when the teacher checks something (a quiet look once a minute; the idea board is saved first)
