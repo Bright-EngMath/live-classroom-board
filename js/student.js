@@ -204,9 +204,11 @@ export function homeShell({ name, kicker, boards, apps, appsKey, news = [], asTe
     asTeacher ? h('div', { class: 'sh-preview', role: 'status' }, h('span', null, `You are looking at ${name}'s page, the way ${name} sees it. No code needed.`), h('button', { type: 'button', class: 'btn sm', onclick: () => { location.hash = '#/'; } }, 'Back to my students')) : null,
     h('header', { class: 'sh-bar' }, brand(), h('span', { class: 'sh-teacher' }, h('small', null, 'Your teacher'), h('b', null, 'Teacher ' + (CONFIG.TEACHER_NAME || '')))),
     h('main', { class: 'sh-wrap' },
-      h('section', { class: 'sh-hello' }, h('p', { class: 'sh-kicker' }, kicker), h('h1', null, asTeacher ? name : `Hi, ${name}!`), h('p', { class: 'sh-sum' + (todo.length ? '' : ' ok') }, sum)),
+      h('div', { class: 'sh-top' },
+        h('section', { class: 'sh-hello' }, h('p', { class: 'sh-kicker' }, kicker), h('h1', null, asTeacher ? name : `Hi, ${name}!`), h('p', { class: 'sh-sum' + (todo.length ? '' : ' ok') }, sum)),
+        boardEl ? h('section', { class: 'sh-board', 'aria-label': 'Teacher and student board' }, boardEl) : null),
       h('div', { class: 'sh-grid' },
-        h('div', { class: 'sh-main' }, todoSec, boardEl ? h('section', { class: 'sh-board', 'aria-label': 'Teacher and student board' }, h('h2', { class: 'sh-h sm' }, asTeacher ? `What ${name} wrote for you` : 'Write or draw for your teacher'), boardEl) : null),
+        h('div', { class: 'sh-main' }, todoSec),
         h('div', { class: 'sh-side' }, appsSection(apps, appsKey), doneSec)),
       h('footer', { class: 'sh-foot' }, h('button', { type: 'button', class: 'btn', onclick: onRefresh }, 'Refresh'), onNotMe ? h('button', { type: 'button', class: 'btn quiet', onclick: onNotMe }, 'This is not me') : null)));
 }
