@@ -119,24 +119,96 @@ function checkedPopup(news, key) {
 }
 const teacherTag = () => h('p', { class: 'teacher-tag' }, h('b', null, 'Teacher ' + (CONFIG.TEACHER_NAME || '')));
 
-// the "Games and apps" shelf on a student's page: tiles that open the teacher's web apps in a new tab.
-// An app the student has not opened yet on this device is marked NEW.
+// ---------------------------------------------------------------------------------------------------------------------
+// The home page of a student (and of a class link): what to do comes first, written out in plain words.
+const TEACHER_NAME = () => CONFIG.TEACHER_NAME || 'your teacher';
+const dayLabel = iso => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+function dueChipFor(b) {
+  if (!b.due_at || b.status === 'sent' || b.status === 'checked') return null;
+  const start = d => new Date(d).setHours(0, 0, 0, 0), diff = Math.round((start(b.due_at) - start(Date.now())) / 864e5);
+  if (Date.parse(b.due_at) < Date.now()) return { text: 'Overdue · was due ' + dayLabel(b.due_at), cls: 'late' };
+  if (diff === 0) return { text: 'Due today', cls: 'soon' };
+  if (diff === 1) return { text: 'Due tomorrow', cls: 'soon' };
+  return { text: 'Due ' + dayLabel(b.due_at), cls: 'ok' };
+}
+const typeOf = b => b.link_url ? ['Web link', 'link'] : b.mode === 'assignment' ? ['Assignment', 'assign'] : ['Live class', 'live'];
+function whatToDo(b) {
+  if (b.status === 'sent') return `You sent it. Waiting for Teacher ${TEACHER_NAME()} to check.`;
+  if (b.status === 'checked') return `Teacher ${TEACHER_NAME()} checked your work.` + (b.score ? ` Score: ${b.score}` : '');
+  if (b.link_url) return b.link_note || 'Open the link and do the work there.';
+  if (b.mode !== 'assignment') return `Join the live class and write together with Teacher ${TEACHER_NAME()}.`;
+  const late = b.due_at && Date.parse(b.due_at) < Date.now();
+  if (b.status === 'working') return 'You already started. Keep going, then press Submit.';
+  return late ? 'Please finish this as soon as you can. Do the work on the board, then press Submit.' : 'Do the work on the board. Press Submit when you finish.';
+}
+const actionLabel = b => b.link_url ? 'Open link' : b.status === 'working' ? 'Continue' : b.status === 'sent' || b.status === 'checked' ? 'View' : b.mode !== 'assignment' ? 'Join class' : 'Start';
+
+// one thing to do, as a card: what it is, when it is due, what to do, and one clear button
+function taskCard(b, idx, { fresh, first, onOpen }) {
+  const locked = !b.code && !b.link_url, d = dueChipFor(b), [tlabel, tcls] = typeOf(b);
+  const ph = h('span', { class: 'book-ph ' + TILE[idx % TILE.length] }, (b.title || '').trim());
+  const go = h('button', { type: 'button', class: 'sh-go', disabled: locked, 'aria-label': (locked ? 'Not open yet: ' : actionLabel(b) + ': ') + (b.title || 'Work') },
+    locked ? (b.starts_at ? 'Opens ' + whenShort(b.starts_at) : 'Not open yet') : actionLabel(b), locked ? null : iconEl('right', 18));
+  const el = h('article', { class: 'sh-task st-' + b.status + (first ? ' is-first' : '') + (locked ? ' locked' : '') + (b.link_url ? ' is-link' : '') },
+    first ? h('span', { class: 'sh-first' }, 'Do this first') : null,
+    h('div', { class: 'sh-cover' }, bookCover(b.id, ph), fresh ? h('span', { class: 'new-badge' }, 'NEW') : null),
+    h('div', { class: 'sh-info' },
+      h('div', { class: 'sh-chips' }, h('span', { class: 'sh-type ' + tcls }, tlabel), d ? h('span', { class: 'sh-due ' + d.cls }, d.text) : null),
+      h('h3', { class: 'sh-title' }, b.title),
+      h('p', { class: 'sh-what' }, whatToDo(b))),
+    go);
+  const open = async () => { if (locked || el.classList.contains('busy')) return; el.classList.add('busy'); try { await onOpen(); } finally { el.classList.remove('busy'); } };
+  go.addEventListener('click', e => { e.stopPropagation(); open(); });
+  el.addEventListener('click', open);
+  return el;
+}
+// work that was sent: a short line each
+function doneRow(b, { fresh, onOpen }) {
+  const checked = b.status === 'checked';
+  const el = h('button', { type: 'button', class: 'sh-row ' + (checked ? 'is-checked' : 'is-sent'), 'aria-label': `${b.title}. ${checked ? 'Checked' : 'Sent'}` },
+    h('span', { class: 'sh-tick', 'aria-hidden': 'true' }, iconEl('check', 16)),
+    h('span', { class: 'sh-rt' }, h('b', null, b.title), h('small', null, checked ? 'Checked' + (b.score ? ' · Score ' + b.score : '') : `Sent · waiting for Teacher ${TEACHER_NAME()}`)),
+    fresh ? h('span', { class: 'new-badge' }, 'NEW') : null);
+  el.addEventListener('click', async () => { if (el.classList.contains('busy')) return; el.classList.add('busy'); try { await onOpen(); } finally { el.classList.remove('busy'); } });
+  return el;
+}
+// the "Games and apps" tiles: they open the teacher's web apps in a new tab. An app not opened yet on this device is marked NEW.
 function appsSection(apps, seenKey) {
   if (!apps || !apps.length) return null;
   let seen = []; try { seen = JSON.parse(localStorage.getItem(seenKey) || '[]'); } catch (e) { /* ignore */ }
   const mark = id => { if (!seen.includes(id)) { seen.push(id); try { localStorage.setItem(seenKey, JSON.stringify(seen)); } catch (e) { /* ignore */ } } };
   const safe = u => /^https?:\/\//i.test(u) ? u : '#';
-  return h('aside', { class: 'me-apps', 'aria-label': 'Games and apps' }, h('h2', { class: 'bsec' }, 'Games and apps'),
-    h('div', { class: 'agrid' }, apps.map((a, i) => {
+  return h('section', { class: 'sh-card sh-apps', 'aria-label': 'Games and apps' }, h('h2', { class: 'sh-h' }, 'Games and apps'),
+    h('div', { class: 'sh-agrid' }, apps.map((a, i) => {
       const fresh = !seen.includes(a.id);
-      const tile = h('a', { class: 'atile ' + TILE[i % TILE.length] + (fresh ? ' is-new' : ''), href: safe(a.url), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Play ' + a.title, title: a.note || a.title },
-        appThumb(a, false) || h('span', { class: 'aph', 'aria-hidden': 'true' }, (a.title || '?').trim().charAt(0).toUpperCase()),
-        fresh ? h('span', { class: 'new-badge' }, 'NEW') : null,
-        h('span', { class: 'atx' }, h('b', { class: 'at' }, a.title)),
-        null);
+      const tile = h('a', { class: 'sh-atile ' + TILE[i % TILE.length] + (fresh ? ' is-new' : ''), href: safe(a.url), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Play ' + a.title, title: a.note || a.title },
+        h('span', { class: 'sh-athumb' }, appThumb(a, false) || h('span', { class: 'aph', 'aria-hidden': 'true' }, (a.title || '?').trim().charAt(0).toUpperCase()), fresh ? h('span', { class: 'new-badge' }, 'NEW') : null),
+        h('span', { class: 'sh-aname' }, a.title));
       tile.addEventListener('click', () => { mark(a.id); tile.classList.remove('is-new'); const nb = tile.querySelector('.new-badge'); if (nb) nb.remove(); });
       return tile;
     })));
+}
+// the whole page: a slim top bar, a greeting with the count of things to do, then (wide screens: two columns) the work, the board, the games, what was sent
+function homeShell({ name, kicker, boards, apps, appsKey, news = [], asTeacher = false, boardEl = null, onOpen, onRefresh, onNotMe }) {
+  const todo = boards.filter(b => isTodo(b)).sort(dueSort), done = boards.filter(b => b.status === 'sent' || b.status === 'checked');
+  const fresh = boards.filter(b => b.status === 'new' && b.code).length;
+  const isFresh = b => (b.status === 'new' && !!b.code) || news.includes(b);
+  const sum = todo.length ? `${todo.length} ${todo.length === 1 ? 'thing' : 'things'} to do` + (fresh ? ` · ${fresh} new` : '') : (boards.length ? 'All done! Nothing to do right now.' : 'Nothing yet.');
+  const todoSec = h('section', { class: 'sh-todo', 'aria-label': 'To do' },
+    h('h2', { class: 'sh-h' }, 'To do', todo.length ? h('span', { class: 'sh-n' }, todo.length) : null),
+    todo.length ? h('div', { class: 'sh-list' }, todo.map((b, i) => taskCard(b, i, { fresh: isFresh(b), first: i === 0 && todo.length > 1, onOpen: () => onOpen(b) })))
+      : h('div', { class: 'sh-empty' + (boards.length ? ' ok' : '') }, boards.length ? [iconEl('check', 28), h('div', null, h('b', null, 'You finished everything. Great job!'), h('p', null, `New work from Teacher ${TEACHER_NAME()} will show up here.`))]
+        : [h('div', null, h('b', null, 'Nothing here yet.'), h('p', null, 'When your teacher adds work for you, it shows up here.'))]));
+  const doneSec = done.length ? h('section', { class: 'sh-card sh-done', 'aria-label': 'Sent' }, h('h2', { class: 'sh-h sm' }, 'Sent', h('span', { class: 'sh-n mint' }, done.length)), h('div', { class: 'sh-rows' }, done.map(b => doneRow(b, { fresh: isFresh(b), onOpen: () => onOpen(b) })))) : null;
+  return h('div', { class: 'sh' },
+    asTeacher ? h('div', { class: 'sh-preview', role: 'status' }, h('span', null, `You are looking at ${name}'s page, the way ${name} sees it. No code needed.`), h('button', { type: 'button', class: 'btn sm', onclick: () => { location.hash = '#/'; } }, 'Back to my students')) : null,
+    h('header', { class: 'sh-bar' }, brand(), h('span', { class: 'sh-teacher' }, h('small', null, 'Your teacher'), h('b', null, 'Teacher ' + (CONFIG.TEACHER_NAME || '')))),
+    h('main', { class: 'sh-wrap' },
+      h('section', { class: 'sh-hello' }, h('p', { class: 'sh-kicker' }, kicker), h('h1', null, asTeacher ? name : `Hi, ${name}!`), h('p', { class: 'sh-sum' + (todo.length ? '' : ' ok') }, sum)),
+      h('div', { class: 'sh-grid' },
+        h('div', { class: 'sh-main' }, todoSec, boardEl ? h('section', { class: 'sh-board', 'aria-label': 'Teacher and student board' }, boardEl) : null),
+        h('div', { class: 'sh-side' }, appsSection(apps, appsKey), doneSec)),
+      h('footer', { class: 'sh-foot' }, h('button', { type: 'button', class: 'btn', onclick: onRefresh }, 'Refresh'), onNotMe ? h('button', { type: 'button', class: 'btn quiet', onclick: onNotMe }, 'This is not me') : null)));
 }
 
 export async function startStudent(root, code) {
@@ -396,22 +468,14 @@ export async function startClass(root, classCode) {
       onSwitch: b => switchTo({ sb, root, b, name, pin, onBack: refresh, work }),
     };
     const newsKey = `bem-checked-class-${classCode}-${name}`, news = checkedNews(data.boards, newsKey);
-    const card = (b, i) => bookEl(b, { fresh: news.includes(b), idx: i, onOpen: async () => {
+    const onOpen = async b => {
       if (b.link_url) return linkTaskDialog(b);
       clearInterval(classPoll);
       const r = await enterBoard({ sb, root, code: b.code, name, pin, onBack: refresh, ...work });
       if (r) toast(r.text, 'bad');
-    } });
-    const todo = data.boards.filter(b => isTodo(b)).sort(dueSort), done = data.boards.filter(b => b.status === 'sent' || b.status === 'checked');
-    page('no-art me-wide',
-      h('div', { class: 'join-head' }, h('p', { class: 'hint' }, data.class), h('h1', null, `Hi, ${data.name}!`), teacherTag()),
-      h('div', { class: 'me-grid' + (data.apps && data.apps.length ? '' : ' no-apps') },
-        appsSection(data.apps, `bem-seen-class-${classCode}-${name}`),
-        h('div', { class: 'me-work' },
-          data.boards.length || (data.apps && data.apps.length) ? null : h('div', { class: 'notice yellow' }, h('b', null, 'No boards yet. '), 'When your teacher adds one, it shows up here.'),
-          todo.length ? h('h2', { class: 'bsec' }, 'To do', h('span', { class: 'bsec-n' }, todo.length)) : null, h('div', { class: 'shelf' }, todo.map(card)),
-          done.length ? h('h2', { class: 'bsec sent-h' }, 'Sent', h('span', { class: 'bsec-n' }, done.length)) : null, h('div', { class: 'shelf' }, done.map(card)),
-          h('div', { class: 'brow' }, h('button', { class: 'btn', onclick: refresh }, 'Refresh'), h('button', { class: 'btn quiet', onclick: () => { forget(); showNames(); } }, 'This is not me')))));
+    };
+    root.replaceChildren(homeShell({ name: data.name, kicker: data.class, boards: data.boards, apps: data.apps, appsKey: `bem-seen-class-${classCode}-${name}`, news, onOpen, onRefresh: refresh, onNotMe: () => { forget(); showNames(); } }));
+    window.scrollTo(0, 0);
     checkedPopup(news, newsKey);
     fillCovers(sb, data.boards.map(b => b.id));
     // the page notices by itself when the teacher checks something (a quiet look once a minute)
@@ -545,28 +609,15 @@ export async function startMe(root, pageCode, opts = {}) {
       onSwitch: b => switchTo({ sb, root, b, name, pin, onBack: refresh, work }),
     };
     const newsKey = `bem-checked-${pageCode}`, news = asTeacher ? [] : checkedNews(data.boards, newsKey);
-    const card = (b, i) => bookEl(b, { fresh: (b.status === 'new' && !!b.code) || news.includes(b), idx: i, onOpen: async () => {
+    const onOpen = async b => {
       if (b.link_url) return linkTaskDialog(b);
       if (asTeacher) { location.hash = '#/board/' + b.id; return; }     // the teacher opens it in her own screens
       stopIdea(); const r = await enterBoard({ sb, root, code: b.code, name, pin, onBack: refresh, ...work });
       if (r) toast(r.text, 'bad');
-    } });
-    const fresh = data.boards.filter(b => b.status === 'new' && b.code);
-    const todo = data.boards.filter(b => isTodo(b)).sort(dueSort);
-    const done = data.boards.filter(b => b.status === 'sent' || b.status === 'checked');
-    page('no-art me-wide',
-      asTeacher ? h('div', { class: 'teacher-preview', role: 'status' }, h('span', null, `You are looking at ${data.name}'s page, the way ${data.name} sees it. No code needed.`), h('button', { class: 'btn sm', onclick: () => { location.hash = '#/'; } }, 'Back to my students')) : null,
-      h('div', { class: 'me-top' },
-        h('div', { class: 'join-head' }, h('p', { class: 'hint' }, asTeacher ? `${data.name}'s page` : 'Your page'), h('h1', null, asTeacher ? data.name : `Hi, ${data.name}!`), teacherTag()),
-        asTeacher ? ideaReadOnly(data.idea) : ideaPanel(data.idea, pin)),
-      fresh.length ? h('div', { class: 'new-banner', role: 'status' }, h('span', { class: 'new-badge' }, 'NEW'), fresh.length === 1 ? 'You have 1 new thing to do!' : `You have ${fresh.length} new things to do!`) : null,
-      h('div', { class: 'me-grid' + (data.apps && data.apps.length ? '' : ' no-apps') },
-        appsSection(data.apps, `bem-seen-${pageCode}`),
-        h('div', { class: 'me-work' },
-        data.boards.length || (data.apps && data.apps.length) ? null : h('div', { class: 'notice yellow' }, h('b', null, 'Nothing yet. '), 'When your teacher adds work for you, it shows up here.'),
-        todo.length ? h('h2', { class: 'bsec' }, 'To do', h('span', { class: 'bsec-n' }, todo.length)) : null, h('div', { class: 'shelf' }, todo.map(card)),
-        done.length ? h('h2', { class: 'bsec sent-h' }, 'Sent', h('span', { class: 'bsec-n' }, done.length)) : null, h('div', { class: 'shelf' }, done.map(card)),
-        h('div', { class: 'brow' }, h('button', { class: 'btn', onclick: refresh }, 'Refresh'), asTeacher ? null : h('button', { class: 'btn quiet', onclick: () => { forget(); showCode(); } }, 'This is not me')))));
+    };
+    root.replaceChildren(homeShell({ name: data.name, kicker: asTeacher ? `${data.name}'s page` : 'Your page', boards: data.boards, apps: data.apps, appsKey: `bem-seen-${pageCode}`, news, asTeacher,
+      boardEl: asTeacher ? ideaReadOnly(data.idea) : ideaPanel(data.idea, pin), onOpen, onRefresh: refresh, onNotMe: asTeacher ? null : () => { forget(); showCode(); } }));
+    window.scrollTo(0, 0);
     checkedPopup(news, newsKey);
     fillCovers(sb, data.boards.map(b => b.id));
     // the page notices by itself when the teacher checks something (a quiet look once a minute; the idea board is saved first)
