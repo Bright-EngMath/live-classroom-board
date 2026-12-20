@@ -64,7 +64,7 @@ export async function shareDialog({ sb, store }) {
       h('button', { class: 'btn sm', style: { marginTop: '10px' }, onclick: () => copy(roster.map(r => `${r.first_name}: ${r.code}`).join('\n'), 'List of codes copied.') }, 'Copy all names and codes'));
   } else {
     parts.push(h('div', { class: 'notice', style: { marginTop: '16px' } }, h('b', null, 'Tip: '), 'Add your students to the class (Dashboard, then the class). Each student gets a 4-number code, and on this board they only tap their name and type the code.'),
-      h('p', { class: 'hint', style: { marginTop: '10px' } }, `Without a student list, students type their first name. Class code: ${b.code}`));
+      h('p', { class: 'hint', style: { marginTop: '10px' } }, `Without a student list, students type their nickname. Class code: ${b.code}`));
   }
   parts.push(h('div', { style: { marginTop: '16px' } }, sw));
   const dlg = modal({ title: 'Send to your students', body: h('div', null, ...parts.filter(Boolean)), wide: true });

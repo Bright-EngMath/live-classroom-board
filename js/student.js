@@ -1,5 +1,5 @@
 // Student side: open the link, tap your name, type the 4-number code from your teacher, join the board.
-// (A board without a class list asks the student to type a first name instead, with an optional PIN.)
+// (A board without a class list asks the student to type a nickname instead, with an optional PIN.)
 import { h, toast, modal } from './util.js';
 import { makeClient, friendlyError } from './db.js';
 import { Store } from './store.js';
@@ -22,7 +22,7 @@ const MESSAGES = {
   PIN_REQUIRED: 'Type your 4-number code.',
   PIN_WRONG: 'That code is not right. Try again.',
   PIN_FORMAT: 'A code is 4 numbers, like 2580.',
-  NAME_REQUIRED: 'Type your first name.',
+  NAME_REQUIRED: 'Type your nickname.',
   BOARD_CLOSED: 'This board is closed right now. Ask your teacher.',
   NAME_TAKEN_ASSIGNMENT: 'Your work is saved under this name on another device. Type your 4-number PIN, or ask your teacher to let you back in.',
   NOT_STARTED: 'This assignment is not open yet.',
@@ -312,13 +312,13 @@ export async function startStudent(root, code) {
 
   // ----------------------------------------------------------- no class list: type a name
   function showTyped() {
-    const name = h('input', { class: 'input big', id: 'nm', maxlength: '24', autocomplete: 'off', autocapitalize: 'words', placeholder: 'Your first name' });
+    const name = h('input', { class: 'input big', id: 'nm', maxlength: '24', autocomplete: 'off', autocapitalize: 'words', placeholder: 'Your nickname' });
     const pin = h('input', { class: 'input', id: 'pin', maxlength: '4', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', placeholder: '4 numbers', 'aria-describedby': 'pinhint' });
     const err = h('p', { class: 'error', role: 'alert' });
     const btn = h('button', { class: 'btn primary big', type: 'submit' }, 'Join the board');
     pin.addEventListener('input', () => { pin.value = pin.value.replace(/\D/g, '').slice(0, 4); });
     const form = h('form', { novalidate: true, onsubmit: async e => { e.preventDefault(); err.textContent = ''; if (!name.value.trim()) { err.textContent = MESSAGES.NAME_REQUIRED; name.focus(); return; } btn.disabled = true; const r = await enter(name.value, pin.value); if (r) { err.textContent = r.text; btn.disabled = false; } } },
-      h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your first name'), name),
+      h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your nickname'), name),
       h('div', { class: 'field' }, h('label', { for: 'pin' }, 'PIN (optional)'), pin, h('span', { class: 'hint', id: 'pinhint' }, 'Make a 4-number PIN if you want to come back to your own work later. Remember it!')),
       err, btn);
     if (typed) name.value = typed;
@@ -334,7 +334,7 @@ export async function startStudent(root, code) {
 
 function askCode(root) {
   const input = h('input', { class: 'input big', id: 'cd', maxlength: '12', autocomplete: 'off', autocapitalize: 'characters', placeholder: 'Class code', style: { letterSpacing: '.16em', textTransform: 'uppercase' } });
-  const name = h('input', { class: 'input big', id: 'nm', maxlength: '24', autocomplete: 'off', autocapitalize: 'words', placeholder: 'Your first name' });
+  const name = h('input', { class: 'input big', id: 'nm', maxlength: '24', autocomplete: 'off', autocapitalize: 'words', placeholder: 'Your nickname' });
   const err = h('p', { class: 'error', role: 'alert' });
   const form = h('form', { novalidate: true, onsubmit: e => {
       e.preventDefault(); err.textContent = '';
@@ -343,7 +343,7 @@ function askCode(root) {
       const c = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c.length < 4) { err.textContent = 'Type the code your teacher gave you.'; input.focus(); return; }
       try { sessionStorage.setItem(typedNameKey, n); } catch (e2) { /* ignore */ }
       location.hash = '#/join/' + c; } },
-    h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your first name'), name),
+    h('div', { class: 'field' }, h('label', { for: 'nm' }, 'Your nickname'), name),
     h('div', { class: 'field' }, h('label', { for: 'cd' }, 'Class code from your teacher'), input), err,
     h('button', { class: 'btn primary big', type: 'submit' }, 'Continue'));
   root.replaceChildren(h('div', { class: 'entry student' }, h('div', { class: 'side' }, brand(true), h('h1', null, 'Join your class'), form), h('div', { class: 'art', 'aria-hidden': 'true' }, artSvg())));

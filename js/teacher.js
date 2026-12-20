@@ -245,7 +245,7 @@ export class TeacherApp {
         h('header', null, h('h2', null, 'Start here')),
         h('ol', { class: 'start-steps' },
           h('li', null, h('span', { class: 'n n1' }, '1'), h('div', null, h('b', null, 'Make a class'), h('p', { class: 'hint' }, 'One class for each group you teach, like "Grade 4 Math".'))),
-          h('li', null, h('span', { class: 'n n2' }, '2'), h('div', null, h('b', null, 'Add your students'), h('p', { class: 'hint' }, 'Tick students from your list, or type new first names. Each student keeps the same 4-number code in every class.'))),
+          h('li', null, h('span', { class: 'n n2' }, '2'), h('div', null, h('b', null, 'Add your students'), h('p', { class: 'hint' }, 'Tick students from your list, or type new nicknames. Each student keeps the same 4-number code in every class.'))),
           h('li', null, h('span', { class: 'n n3' }, '3'), h('div', null, h('b', null, 'Add boards to the class'), h('p', { class: 'hint' }, 'Every student sees their own copy of each board on one class page.')))),
         h('div', { style: { padding: '0 18px 18px' } }, h('button', { class: 'btn primary', onclick: () => this.newClassDialog() }, iconEl('plus', 18), 'Make my first class'))));
     }
@@ -409,16 +409,16 @@ export class TeacherApp {
     const dlg = modal({ title: `Picture for ${m.first_name}`, body: h('div', null, h('p', { class: 'hint', style: { marginBottom: '10px' } }, 'Pick a picture. It shows on your home page so you can find them fast.'), seg, h('div', { style: { marginTop: '12px' } }, grid)), actions: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close')] });
   }
   addStudentsDialog() {
-    const input = h('input', { class: 'input', id: 'ns', placeholder: 'First names, like: Mia, Ben, Nok', 'aria-label': 'First names' });
+    const input = h('input', { class: 'input', id: 'ns', placeholder: 'Nicknames, like: Mia, Ben, Nok', 'aria-label': 'Nicknames' });
     const go = async () => {
       const names = cleanNames(input.value), have = new Set(this.master.map(s => s.first_name.toLowerCase())), fresh = names.filter(n => !have.has(n.toLowerCase()));
-      if (!names.length) return toast('Type first names, separated by commas.');
+      if (!names.length) return toast('Type nicknames, separated by commas.');
       if (!fresh.length) return toast('Those students are already on your list.');
       try { await this.ensureStudents(fresh); } catch (e) { return toast(friendlyError(e), 'bad'); }
       dlg.close(); toast(`${fresh.length} student${fresh.length === 1 ? '' : 's'} added.`, 'ok'); await this.refresh();
     };
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-    const dlg = modal({ title: 'Add students', body: h('div', null, h('div', { class: 'field' }, h('label', { for: 'ns' }, 'First names'), input, h('span', { class: 'hint' }, 'Each student gets a 4-number code that never changes.'))), actions: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: go }, 'Add')] });
+    const dlg = modal({ title: 'Add students', body: h('div', null, h('div', { class: 'field' }, h('label', { for: 'ns' }, 'Nicknames'), input, h('span', { class: 'hint' }, 'Each student gets a 4-number code that never changes.'))), actions: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: go }, 'Add')] });
     setTimeout(() => input.focus(), 50);
   }
   homePanel() {
@@ -444,10 +444,10 @@ export class TeacherApp {
   }
 
   studentsPanel() {
-    const input = h('input', { class: 'input', placeholder: 'First names, like: Mia, Ben, Nok', 'aria-label': 'Add student first names' });
+    const input = h('input', { class: 'input', placeholder: 'Nicknames, like: Mia, Ben, Nok', 'aria-label': 'Add student nicknames' });
     const add = async () => {
       const names = cleanNames(input.value), have = new Set(this.master.map(s => s.first_name.toLowerCase())), fresh = names.filter(n => !have.has(n.toLowerCase()));
-      if (!names.length) { toast('Type first names, separated by commas.'); return; }
+      if (!names.length) { toast('Type nicknames, separated by commas.'); return; }
       if (!fresh.length) { toast('Those students are already on your list.'); return; }
       try { await this.ensureStudents(fresh); } catch (e) { return toast(friendlyError(e), 'bad'); }
       input.value = ''; toast(`${fresh.length} student${fresh.length === 1 ? '' : 's'} added, each with a code that never changes.`, 'ok'); await this.refresh();
@@ -471,7 +471,7 @@ export class TeacherApp {
         h('button', { class: 'code', title: 'Change code', 'aria-label': `${s.first_name}'s code ${s.code}. Change it`, onclick: () => this.editCode(s) }, s.code),
         h('button', { class: 'x', 'aria-label': `Remove ${s.first_name}`, onclick: () => remove(s) }, iconEl('close', 16)),
         h('span', { class: 'rs-in' }, cl.length ? 'In: ' + cl.join(', ') : 'Not in a class yet')); }))
-        : h('p', { class: 'empty' }, h('b', null, 'No students yet. '), 'Type first names below. Each student gets a 4-number code that stays the same for every class.'),
+        : h('p', { class: 'empty' }, h('b', null, 'No students yet. '), 'Type nicknames below. Each student gets a 4-number code that stays the same for every class.'),
       this.master.length ? h('div', { class: 'roster-acts' },
         h('button', { class: 'btn sm', onclick: async () => toast((await copyText(this.master.map(s => `${s.first_name}: ${s.code}`).join('\n'))) ? 'Names and codes copied.' : 'Could not copy.', 'ok') }, iconEl('copy', 16), 'Copy names and codes')) : null,
       h('div', { class: 'add-students' }, input, h('button', { class: 'btn', onclick: add }, 'Add names')));
@@ -663,10 +663,10 @@ export class TeacherApp {
   // the students in one class
   classPanel(cls) {
     const mine = this.students.filter(s => s.class_id === cls.id);
-    const input = h('input', { class: 'input', placeholder: 'New first names, like: Mia, Ben, Nok', 'aria-label': 'Add new student first names' });
+    const input = h('input', { class: 'input', placeholder: 'New nicknames, like: Mia, Ben, Nok', 'aria-label': 'Add new student nicknames' });
     const add = async () => {
       const names = cleanNames(input.value);
-      if (!names.length) { toast('Type first names, separated by commas.'); return; }
+      if (!names.length) { toast('Type nicknames, separated by commas.'); return; }
       try { const rows = await this.ensureStudents(names); const n = await this.addToClass(cls, rows.map(r => r.id)); input.value = ''; toast(n ? `${n} student${n === 1 ? '' : 's'} added to ${cls.name}.` : 'They are already in this class.', 'ok'); await this.refresh(); }
       catch (e) { toast(friendlyError(e), 'bad'); }
     };
@@ -684,7 +684,7 @@ export class TeacherApp {
       const inClass = new Set(mine.map(s => s.student_id));
       const cand = this.master.filter(s => !inClass.has(s.id));
       const list = checklist(cand, [], { empty: this.master.length ? 'Everyone on your list is already in this class.' : 'Your list is empty. Type new names below.' });
-      const names = h('input', { class: 'input', placeholder: 'Or type new first names', 'aria-label': 'New first names' });
+      const names = h('input', { class: 'input', placeholder: 'Or type new nicknames', 'aria-label': 'New nicknames' });
       const err = h('p', { class: 'error', role: 'alert' });
       const go = async () => {
         err.textContent = '';
@@ -775,7 +775,7 @@ export class TeacherApp {
     const name = h('input', { class: 'input', id: 'cn', placeholder: 'Example: Grade 4 Math, Tuesday', maxlength: '80' });
     const err = h('p', { class: 'error', role: 'alert' });
     const list = checklist(this.master, [], { empty: 'Your list of students is empty. Type new names below.' });
-    const names = h('input', { class: 'input', id: 'cnn', placeholder: 'Or type new first names, like: Mia, Ben', 'aria-label': 'New first names' });
+    const names = h('input', { class: 'input', id: 'cnn', placeholder: 'Or type new nicknames, like: Mia, Ben', 'aria-label': 'New nicknames' });
     const save = async () => {
       if (!name.value.trim()) { err.textContent = 'Give the class a name.'; name.focus(); return; }
       go.disabled = true;
