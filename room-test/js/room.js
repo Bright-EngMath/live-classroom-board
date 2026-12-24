@@ -11,6 +11,7 @@ import { iconEl } from './icons.js';
 import { CONFIG } from '../config.js';
 import { CameraFilter, loadLook, saveLook } from './filter.js';
 import { BACKGROUNDS, paintBackground, coverDraw } from './backgrounds-art.js';
+const bgUrl = id => new URL(`../img/bg/${id}.jpg`, import.meta.url).href;
 import { shareDialog } from './sharing.js';
 
 export const MAX_STUDENTS = 2;
@@ -406,9 +407,18 @@ export class Room {
   // ---- the background
   noBackground(text) { this.bg = ''; keep.set('bem-room-bg', ''); this.say(text); }
   bgPicture() {
-    if (this.bg !== 'own') return paintBackground(this.bg);
+    if (this.bg !== 'own') return this.builtIn(this.bg);
     if (this.ownPic && this.ownPic.from === this.ownBg) return this.ownPic;
     return new Promise((ok, no) => { const i = new Image(); i.onload = () => { i.from = this.ownBg; this.ownPic = i; ok(i); }; i.onerror = no; i.src = this.ownBg; });
+  }
+  builtIn(id) {
+    // the photo; if it cannot be fetched, the drawn scene takes its place
+    this.pics = this.pics || new Map();
+    if (this.pics.has(id)) return this.pics.get(id);
+    return new Promise(done => {
+      const i = new Image(), end = pic => { clearTimeout(t); if (pic === i) this.pics.set(id, i); done(pic); }, t = setTimeout(() => end(paintBackground(id)), 8000);
+      i.onload = () => end(i); i.onerror = () => end(paintBackground(id)); i.src = bgUrl(id);
+    });
   }
   async setBackground(id) {
     if (this.bgBusy) return;
@@ -436,14 +446,11 @@ export class Room {
     const open = this.panelOpen && this.hasCam; this.panel.hidden = !open;
     if (this.lookPanel) this.lookPanel.hidden = !(this.look.on && this.hasCam);
     if (!open) return;
-    const thumb = (id, name, pic) => {
-      const c = pic && h('canvas', { width: 160, height: 120 }); if (pic) coverDraw(c.getContext('2d'), pic, 160, 120);
-      return h('button', { class: 'rm-bg', 'data-bg': id, disabled: !!this.bgBusy, onclick: () => this.setBackground(id) }, c || h('i', null, iconEl('close', 24)), h('span', null, name));
-    };
+    const thumb = (id, name) => h('button', { class: 'rm-bg', 'data-bg': id, disabled: !!this.bgBusy, onclick: () => this.setBackground(id) }, id ? h('img', { src: bgUrl(id), alt: '' }) : h('i', null, iconEl('close', 24)), h('span', null, name));
     if (!this.bgGrid.children.length || this.bgGrid.own !== this.ownBg) {
       this.bgGrid.own = this.ownBg;
       const own = this.ownBg ? h('button', { class: 'rm-bg', 'data-bg': 'own', onclick: () => this.setBackground('own') }, h('img', { src: this.ownBg, alt: '' }), h('span', null, 'My picture')) : null;
-      this.bgGrid.replaceChildren(...[thumb('', 'None'), ...BACKGROUNDS.map(b => thumb(b.id, b.name, paintBackground(b.id))), own, h('button', { class: 'rm-bg add', onclick: () => this.bgFile.click() }, h('i', null, iconEl('plus', 24)), h('span', null, 'Add your own'))].filter(Boolean));
+      this.bgGrid.replaceChildren(...[thumb('', 'None'), ...BACKGROUNDS.map(b => thumb(b.id, b.name)), own, h('button', { class: 'rm-bg add', onclick: () => this.bgFile.click() }, h('i', null, iconEl('plus', 24)), h('span', null, 'Add your own'))].filter(Boolean));
     }
     for (const b of this.bgGrid.children) { b.disabled = !!this.bgBusy; if (b.dataset.bg !== undefined) { b.setAttribute('aria-pressed', String(b.dataset.bg === this.bg)); b.classList.toggle('busy', !!this.bgBusy && b.dataset.bg === this.bg); } }
     if (this.isTeacher) this.lookBox.replaceChildren(h('button', { class: 'rm-wide' + (this.look.on ? ' lit' : ''), 'aria-pressed': String(this.look.on), onclick: () => this.setFilter(!this.look.on) }, iconEl('filter', 20), this.look.on ? 'Filter on' : 'Filter off'));
