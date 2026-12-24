@@ -9,5 +9,5 @@ export const CONFIG = {
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
   ],
   BACKGROUNDS: false,
-  TEACHER_NAME: 'Maya',
+  TEACHER_NAME: '',
 };
