@@ -10,4 +10,8 @@ export const CONFIG = {
   ],
   BACKGROUNDS: false,
   TEACHER_NAME: '',
+  // The library's public key (raw P-256, base64). While it is empty the class is joined with the invite link only.
+  // With the key: every subscriber has one fixed room code, students join with the code, and only somebody with a certificate from the library can open a class.
+  LIB_KEY: '',
+  get CODE_JOIN() { return !!this.LIB_KEY; },
 };

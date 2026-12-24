@@ -13,6 +13,7 @@ import { PageRenderer } from './thumbs.js';
 import { CONFIG } from '../config.js';
 import { friendlyError } from './errors.js';
 import { Room } from './room.js';
+import { LibPage, isLib, pageHeight } from './libpage.js';
 import { openAddPages, addPagesToClass, renameDialog } from './pages.js';
 
 const TOOLS = [
@@ -69,9 +70,9 @@ function pointInPoly(x, y, poly) {
 }
 
 export class BoardView {
-  // invite: the teacher's link for her students; onEnd: she ends the class
-  constructor({ store, role, root, invite = '', onEnd = null }) {
-    Object.assign(this, { sb: null, store, role, root, invite, onEnd, embedded: false, studentNav: null, onBack: null, workPanel: null, onSwitch: null, master: false });
+  // invite: the teacher's link or code for her students; onEnd: she ends the class; onStart, onLeave: a lesson is being prepared (store.prep), she starts the class or goes back to My room
+  constructor({ store, role, root, invite = '', onEnd = null, onStart = null, onLeave = null }) {
+    Object.assign(this, { sb: null, store, role, root, invite, onEnd, onStart, onLeave, embedded: false, studentNav: null, onBack: null, workPanel: null, onSwitch: null, master: false });
     this.isTeacher = role === 'teacher';
     this.assign = store.mode === 'assignment';
     this.review = this.isTeacher && this.assign && !this.master;        // teacher looking at one student's copy (master: the assignment itself, edited like a live board)
@@ -108,6 +109,8 @@ export class BoardView {
       st.on('pages', () => this.onPages()),
       st.on('board', () => this.onBoard()),
       st.on('follow', () => this.syncFollow()),
+      st.on('lpwill', pid => { if (pid === this.pageId) this.beforeTurn(); }), st.on('lib', pid => { if (pid === this.pageId) { this.libPage.follow(); this.libPage.draw(); } }),
+      st.on('saving', () => this.renderStatus('saving')), st.on('saved', ok => { this.saveBad = !ok; this.renderStatus('saved'); if (!ok && !this.saveTold) { this.saveTold = true; toast('This lesson could not be saved. This browser may be out of space.', 'bad'); } }),
       st.on('sync', s => this.renderStatus(s)),
       st.on('live', p => this.onLive(p)),
       st.on('laser', p => this.onLaser(p)),
@@ -139,7 +142,7 @@ export class BoardView {
     this.unsubs.forEach(u => u()); this.ro.disconnect(); if (this.ro2) this.ro2.disconnect();
     document.removeEventListener('keydown', this.keyHandler); document.removeEventListener('keyup', this.keyUp);
     clearInterval(this.tick); clearInterval(this.lockTimer); clearInterval(this.shareTimer); clearInterval(this.fitTimer); clearInterval(this.fbeat); cancelAnimationFrame(this.rafR);
-    this.instr.detach(); this.timerCtl.destroy();
+    this.instr.detach(); this.timerCtl.destroy(); this.libPage.destroy();
     if (this.key) { this.key.destroy(); this.key = null; }
     if (this.room) this.room.destroy();        // (before the store closes: the teacher's "room closed" still has to go out)
     if (this.review) this.store.unwatch();
@@ -166,7 +169,7 @@ export class BoardView {
     this.sheet.append(this.cBase, this.cUnder, this.cHl, this.cInk, this.cStroke, this.cLive, this.overlay, this.loadingEl);
     this.banner = h('div', { class: 'banner', hidden: true });
     this.zoomPill = h('div', { class: 'zoom-pill' }, ...this.navControls());
-    this.stage = h('main', { class: 'b-stage', 'aria-label': 'Page' }, this.sheet, this.banner, this.zoomPill);
+    this.stage = h('main', { class: 'b-stage', 'aria-label': 'Page' }, this.sheet, this.banner, this.zoomPill); this.libPage = new LibPage(this);
     this.elSide = h('aside', { class: 'b-side' });
     this.drawer = h('aside', { class: 'work-drawer', 'aria-label': 'My work', hidden: true });
     this.drawerBack = h('div', { class: 'work-back', hidden: true, onclick: () => this.closeWork() });
@@ -177,14 +180,14 @@ export class BoardView {
       this.stage.addEventListener('pointerdown', () => { if (this.moreOpen) { this.moreOpen = false; this.drawDock(); } }, true);
     }
     if (!this.assign) {        // live boards: the teaching room (cameras) and, for the teacher, the answer key
-      this.room = new Room({ store: this.store, isTeacher: this.isTeacher, onEnd: this.onEnd, keyButton: this.isTeacher ? cls => this.keyButton(cls) : null, onChange: () => this.onRoom(), onLayout: () => this.onResize(), onPicture: f => this.addPicture(f), onPdf: f => this.addPdf(f) });
+      this.room = new Room({ store: this.store, isTeacher: this.isTeacher, onEnd: this.onEnd, keyButton: this.isTeacher ? cls => this.keyButton(cls) : null, onChange: () => this.onRoom(), onLayout: () => this.onResize(), onPicture: f => this.addPicture(f), onPdf: f => this.addPdf(f), onLibrary: x => this.addItem(x), stage: () => this.stage }); this.el.classList.toggle('prep', !!this.store.prep);
       this.keyTabs = h('div', { class: 'ak-tabs', role: 'group', 'aria-label': 'What to show', hidden: true });
-      this.el.classList.add('has-room'); this.el.append(this.room.bar, this.room.strip, this.room.screen, this.keyTabs); this.room.setWidth();
+      this.el.classList.add('has-room'); this.el.append(this.room.bar, this.room.strip, this.room.screen, this.keyTabs);
     }
     this.root.replaceChildren(this.el);
 
     const s = this.stage;
-    s.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('.zoom-pill, .sel-bar')) return; this.onDown(e); });      // (the buttons floating on the page are not the page: pressing one must not start writing or take the pointer, or the button never gets its click)
+    s.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('.zoom-pill, .sel-bar, .rm-bigcam, .lib-nav, .lib-tap, .lib-no')) return; this.onDown(e); });      // (the buttons floating on the page are not the page: pressing one must not start writing or take the pointer, or the button never gets its click)
     s.addEventListener('pointermove', e => this.onMove(e));
     s.addEventListener('pointerup', e => this.onUp(e));
     s.addEventListener('pointercancel', e => this.onUp(e, true));
@@ -193,7 +196,7 @@ export class BoardView {
     s.addEventListener('contextmenu', e => e.preventDefault());
     this.tick = setInterval(() => this.renderStatusTime(), 5000);
     // a resting hand must not press the colours or any button while the pencil is writing
-    const ui = '.b-top, .b-pop, .fl-dock, .zoom-pill, .b-side, .rm-strip, .rm-bar';
+    const ui = '.b-top, .b-pop, .fl-dock, .zoom-pill, .lib-nav, .b-side, .rm-strip, .rm-bar';
     this.el.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && this.penActive() && e.target.closest && e.target.closest(ui)) { e.preventDefault(); e.stopPropagation(); this.palmAt = performance.now(); } }, true);
     this.el.addEventListener('click', e => { if (performance.now() - this.palmAt < 700 && e.target.closest && e.target.closest(ui)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   }
@@ -265,8 +268,12 @@ export class BoardView {
         if (this.room) {        // (not on the page of an assignment)
           this.btnRoom = h('button', { class: 'btn sm primary rm-top', onclick: () => this.room.start() }, iconEl('cam', 20), 'Enter classroom');
           this.btnEnd = this.room.endButton('btn sm danger', 'End class'); 
-          Rt.push(this.elPrivTag, this.btnRoom, this.btnShare, this.keyButton('tbtn'), this.btnEnd);
-          this.moreClass.replaceChildren(this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, this.btnPeople, this.btnTimer, this.btnPages);
+          if (st.prep) {
+            L.unshift(tb('back', 'My room', () => this.onLeave()));
+            Rt.push(this.elPrivTag, tb('library', 'Media library', () => this.room.openLibrary()), this.btnPages, this.keyButton('tbtn'), h('button', { class: 'btn sm primary cl-start', onclick: () => this.onStart() }, iconEl('cam', 20), 'Start class'));
+            this.moreClass.replaceChildren(this.btnPriv, this.btnClear);
+          } else Rt.push(this.elPrivTag, this.btnRoom, this.btnShare, this.keyButton('tbtn'), this.btnEnd);
+          if (!st.prep) this.moreClass.replaceChildren(this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, this.btnPeople, this.btnTimer, this.btnPages);
         } else Rt.push(this.elPrivTag, this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, h('span', { class: 'tsep' }), this.btnPeople, this.btnTimer, this.btnShare);
       }
       if (!this.room) Rt.push(this.btnPages); else if (!this.isTeacher) this.moreClass.replaceChildren(this.btnPages);
@@ -365,6 +372,7 @@ export class BoardView {
 
   renderStatus(s) {
     if (!this.elStatus) return;
+    if (this.store.prep) { const now = s === 'saving' ? 'Saving…' : this.saveBad ? 'Not saved' : 'Saved'; this.elStatus.className = 'status' + (s === 'saving' ? ' saving' : this.saveBad ? ' offline' : ''); this.elStatus.textContent = now; return; }
     this.elStatus.className = 'status ' + (s === 'saving' ? 'saving' : s === 'offline' ? 'offline' : '');
     this.elStatus.textContent = s === 'offline' ? 'Connecting…' : 'Live';
   }
@@ -385,7 +393,9 @@ export class BoardView {
     this.btnUndo = h('button', { class: 'tbtn', title: 'Undo', 'aria-label': 'Undo', onclick: () => this.doUndo() }, iconEl('undo', 22));
     this.btnRedo = h('button', { class: 'tbtn', title: 'Redo', 'aria-label': 'Redo', onclick: () => this.doRedo() }, iconEl('redo', 22));
     items.push(this.btnUndo, this.btnRedo, h('span', { class: 'tsep' }));
-    for (const [id, label, ic] of TOOLS) {
+    const lib = isLib(this.page);
+    for (let [id, label, ic] of TOOLS) {
+      if (id === 'move' && lib) { label = 'Touch the page: play the game, press its buttons'; ic = 'touch'; }
       if ((id === 'laser' && !(this.isTeacher && !this.assign)) || (id === 'stamp' && !this.isTeacher)) continue;
       items.push(h('button', { class: 'tbtn tool', 'aria-pressed': String(this.tool === id), disabled: !this.toolAllowed(id), 'data-tool': id, title: label, 'aria-label': label, onclick: () => { if (id === this.tool && (id === 'sticker' || id === 'tape' || id === 'image')) { this.popOpen = !this.popOpen; this.renderOpts(); } else if (id === this.tool && this.dock) { this.palSet = !this.palOpen; this.moreOpen = false; this.renderRail(); this.renderOpts(); this.refit(); } else { this.moreOpen = false; if (this.dockBottom && this.dock) this.palSet = false; this.setTool(id); } } }, iconEl(ic, 22)));
       if (id === 'select' || id === 'ellipse') items.push(h('span', { class: 'tsep' }));
@@ -406,7 +416,7 @@ export class BoardView {
   drawDock(items) {
     if (!this.dock) return;
     if (items) {
-      const tool = id => items.find(e => e.dataset && e.dataset.tool === id), b = (label, fn, ...kids) => h('button', { class: 'tbtn', title: label, 'aria-label': label, onclick: fn }, ...kids), first = STRIP.map(tool);
+      const tool = id => items.find(e => e.dataset && e.dataset.tool === id), b = (label, fn, ...kids) => h('button', { class: 'tbtn', title: label, 'aria-label': label, onclick: fn }, ...kids), first = (isLib(this.page) ? ['move', ...STRIP] : STRIP).map(tool);
       this.btnFold = b('Fold the toolbar', () => { this.folded = !this.folded; this.moreOpen = false; this.drawDock(); this.renderOpts(); });
       this.btnCol = b('Colour and size', () => { this.moreOpen = false; this.palSet = !this.palOpen; this.drawDock(); this.renderOpts(); this.refit(); }, h('i', { class: 'fl-col' }));
       this.btnMore = b('More', () => { this.moreOpen = !this.moreOpen; if (this.dockBottom) this.palSet = false; this.drawDock(); this.renderOpts(); }, iconEl('more', 22));
@@ -418,7 +428,7 @@ export class BoardView {
     for (const e of [...this.elRail.children].slice(1)) e.hidden = this.folded;
     const label = this.folded ? 'Open the toolbar' : 'Fold the toolbar'; this.btnFold.title = label; this.btnFold.setAttribute('aria-label', label); this.btnFold.replaceChildren(iconEl(this.folded ? 'pen' : bottom ? 'down' : 'left', 18));
     this.btnCol.firstChild.style.background = this.tool === 'highlighter' ? this.hlColor : this.color; this.btnCol.setAttribute('aria-expanded', String(this.palOpen));
-    this.btnMore.setAttribute('aria-expanded', String(this.moreOpen)); this.btnMore.setAttribute('aria-pressed', String(this.moreOpen || !STRIP.includes(this.tool)));
+    this.btnMore.setAttribute('aria-expanded', String(this.moreOpen)); this.btnMore.setAttribute('aria-pressed', String(this.moreOpen || !(STRIP.includes(this.tool) || (this.tool === 'move' && isLib(this.page)))));
     this.elMore.hidden = !this.moreOpen || this.folded;
   }
   refit() { this.rectCache = null; if (this.autoFit && this.page) { this.fitNow(); this.applyView(); } }
@@ -432,12 +442,20 @@ export class BoardView {
     this.tool = t; this.popOpen = t !== 'image';       // (the picture tool opens the photo chooser instead of a panel)
     if (t !== 'image' && t !== 'sticker') this.imgSel = null;
     if (t !== 'select') this.clearSel();
-    this.stage.classList.toggle('move', t === 'move'); this.stage.classList.toggle('erase', t === 'eraser');
+    this.stage.classList.toggle('move', t === 'move'); this.stage.classList.toggle('erase', t === 'eraser'); this.setTouch();
     this.renderRail(); this.renderOpts();
     if (t !== 'laser') this.laserPts = [];
     this.positionImgBox();
     if (t === 'image' && was !== 'image') this.pickPicture();    // choosing the picture tool opens the photo chooser right away
   }
+
+  // on a library item the Move tool is "Touch": the writing layers let every tap through to the game, the video or the book below
+  setTouch() {
+    const on = this.tool === 'move' && isLib(this.page), v = on ? 'none' : ''; this.stage.classList.toggle('touching', on);
+    for (const e of [this.sheet, this.cBase, this.cUnder, this.cHl, this.cInk, this.cStroke, this.cLive]) e.style.pointerEvents = v;
+  }
+  // the item is about to show another page: what is being written stays with the page it was begun on
+  beforeTurn() { this.commitEditor(); this.clearSel(); if (this.endT) this.endPending(); else if (this.cur && (this.cur.type === 'pen' || this.cur.type === 'highlighter')) this.finishCur(); else this.cur = null; this.downAt = null; this.imgSel = null; this.imgDrag = null; this.finishErase(); this.ghosts.clear(); this.clearStroke(); this.requestLive(); }
 
   // the little panel under the toolbar: colours and sizes of the current tool
   renderOpts() {
@@ -634,10 +652,11 @@ export class BoardView {
     const pg = this.store.pages.find(p => p.id === id); if (!pg) return;
     if (user && this.viewLocked) { toast('Your teacher is showing this page.'); return; }
     if (user) this.userMoved();
-    this.commitEditor(); this.clearSel();
+    this.commitEditor(); this.clearSel(); const turned = this.pageId !== id;
     this.pageId = id; this.rememberPage(id); this.cur = null; this.ghosts.clear(); this.laserPts = []; this.rectCache = null; this.clearStroke();
     this.sheet.style.width = '1000px'; this.sheet.style.height = pg.h + 'px';
-    if (!keepView) { this.autoFit = true; this.fitNow(false); }
+    this.libPage.show(pg); if (turned && (isLib(pg) || this.onLib)) { this.onLib = isLib(pg); this.pageTool(pg); }
+    if (!keepView) { this.autoFit = true; this.fitNow(); this.applyView(); }
     this.qb = this.wantQ(); this.applyPlan(this.inkPlan()); this.renderBase(); this.renderInk(); this.renderLive();
     this.loadPageMm(pg); this.instr.fit(); this.instr.render();
     this.updatePager();
@@ -646,6 +665,24 @@ export class BoardView {
     this.markThumbCurrent(); this.updateMyPageButtons();
     this.broadcastView(true);
   }
+  // a game opens ready to be played by the teacher, everything else ready to be written on; students always start with the pen
+  pageTool(pg) {
+    const lib = isLib(pg), t = this.isTeacher && lib ? (pg.lib && pg.lib.kind === 'game' ? 'move' : 'pen') : this.tool === 'move' ? 'pen' : this.tool;
+    if (t !== this.tool && this.toolAllowed(t)) this.setTool(t); else { this.setTouch(); this.renderRail(); }
+    if (this.isTeacher && this.store.board.go && this.store.board.go.page !== pg.id) this.store.bring(null);
+  }
+  // the teacher picked something from the media library: it is a new page, and everybody goes there
+  addItem(x) {
+    if (x.expires && x.expires <= this.store.serverNow()) return toast('This link is out of date. Pick the item again from the Media library.', 'bad');
+    if (this.store.pages.length >= 60) return toast('A class can have up to 60 pages.', 'bad');
+    if (this.room.share) this.room.stopShare(); const id = this.store.addItem(x, pageHeight(x)); this.setPage(id); this.store.bring(id);
+  }
+  // the same place in the lesson, with a new link (or another item)
+  pickAgain(pid) { this.room.openLibrary(x => { const p = this.store.pages.find(q => q.id === pid); if (!p) return; if (this.store.allObjects(pid).some(o => !o.deleted) && p.lib) x = { ...x, w: p.lib.w, h: p.lib.h }; const h2 = pageHeight(x); if (h2 !== p.h) p.h = h2; this.store.setItem(pid, x); }); }
+  findingLinks(on) { this.libPage.finding = on; if (this.page) this.libPage.show(this.page); }
+  // Start class: the same board, now with the students' side of it
+  goLive() { this.el.classList.remove('prep'); this.renderTop(); this.renderPanel(); this.room.draw(); this.syncInstrShare(); }
+  takeGo() { const g = this.store.board.go; if (this.isTeacher || !g || !g.page || g.n === this.goSeen || !this.store.pages.some(p => p.id === g.page)) return; this.goSeen = g.n; if (g.page !== this.pageId) this.setPage(g.page); }
   // the Delete button of the pages list only shows on a page the student added themselves
   updateMyPageButtons() { if (!this.btnDelMine) return; const cur = this.store.pages.find(p => p.id === this.pageId); this.btnDelMine.hidden = !(cur && cur.owner_id); }
 
@@ -693,7 +730,8 @@ export class BoardView {
     if (!ps.length) { this.pageId = null; this.showEmpty(); this.renderPanel(); return; }
     if (!ps.some(p => p.id === this.pageId)) this.setPage(this.resumeId(ps) || ps[0].id);
     else if (this.page && this.sheet.style.height !== this.page.h + 'px') this.setPage(this.pageId);
-    if (!this.isTeacher && this.following && this.remoteLast) this.onRemoteView(this.remoteLast, true);
+    else this.libPage.show(this.page);
+    this.takeGo(); if (!this.isTeacher && this.following && this.remoteLast) this.onRemoteView(this.remoteLast, true);
     this.updatePager();
     this.renderPanel();
   }
@@ -747,7 +785,7 @@ export class BoardView {
   stageSize() { return { w: this.stage.clientWidth || 800, h: this.stage.clientHeight || 600 }; }
 
   insetLeft() { return !this.dock || this.dockBottom ? 0 : this.elOpts.hidden || this.elOpts.classList.contains('wide') ? 54 : 58 + (this.elOpts.offsetWidth || 0); }       // the toolbar at the left edge: the page starts beside it
-  insetBottom() { return this.dock && this.dockBottom ? 112 : 62; }   // room under the page for the zoom and page buttons, so they never hide the writing
+  insetBottom() { return (this.dock && this.dockBottom ? 112 : 62) + (this.libPage ? this.libPage.barHeight : 0); }   // room under the page for the zoom and page buttons, so they never hide the writing
   insetTop() {   // room for the floating colour panel
     if (this.dock) return 10;
     const narrow = this.stage && this.stage.clientWidth < 720;
@@ -783,7 +821,7 @@ export class BoardView {
     const v = this.view;
     this.sheet.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.s})`;
     this.sheet.style.borderWidth = Math.max(1, 1 / v.s) + 'px';
-    this.positionImgBox();
+    this.positionImgBox(); this.libPage.place();
     this.scheduleQuality();
     if (this.instr && this.instr.any() || (this.instr && this.instr.remote)) { if (!this._ir) { this._ir = true; requestAnimationFrame(() => { this._ir = false; this.instr.render(); }); } }
     if (!fromRemote) this.broadcastView();
@@ -914,6 +952,7 @@ export class BoardView {
     const pg = this.page; if (!pg) return;
     const tok = ++this.baseTok, c = this.cBase, ctx = c.getContext('2d'), q = this.qb;
     ctx.setTransform(q, 0, 0, q, 0, 0);
+    if (isLib(pg)) { ctx.clearRect(0, 0, 1000, pg.h); this.loadingEl.hidden = true; return; }
     if (pg.kind === 'blank' || pg.kind === 'lined' || pg.kind === 'grid') { drawPatternBase(ctx, pg.kind, 1000, pg.h); this.loadingEl.hidden = true; return; }
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1000, pg.h);
     this.loadingEl.hidden = false; this.loadingEl.textContent = 'Loading page…';
@@ -1027,8 +1066,8 @@ export class BoardView {
   onBoard(first = false) {
     const b = this.store.board;
     if (!first) { this.renderRail(); this.renderOpts(); }
-    this.syncFollow(true);
-    if (this.locked && this.tool !== 'move') this.setTool('move');
+    this.syncFollow(true); this.takeGo();
+    if (this.locked && this.tool !== 'move') { this.wasPen = true; this.setTool('move'); } else if (!this.locked && this.wasPen) { this.wasPen = false; if (this.tool === 'move') this.setTool('pen'); }        // (unlocked again: ready to write)
     this.updateTopState();
     if (this.panel === 'people') this.renderPanel();
   }
@@ -1166,7 +1205,7 @@ export class BoardView {
 
   onDown(e) {
     if (!this.page) return;
-    if (this.isTeacher && !this.assign && this.tool !== 'laser' && !e.target.closest('.zoom-pill, .sel-bar')) { this._hvOff = true; this.store.sendLaser({ page: this.pageId, off: true }); }     // writing starts: the pointer ring goes away (the writing itself shows)
+    if (this.isTeacher && !this.assign && this.tool !== 'laser' && !e.target.closest('.zoom-pill, .sel-bar, .rm-bigcam, .lib-nav, .lib-tap, .lib-no')) { this._hvOff = true; this.store.sendLaser({ page: this.pageId, off: true }); }     // writing starts: the pointer ring goes away (the writing itself shows)
     if (e.target.closest('.text-editor, .banner')) return;
     if (e.pointerType === 'mouse' && e.button > 1) return;
     if (this.endT) {
@@ -1237,7 +1276,7 @@ export class BoardView {
     if (e.pointerType === 'pen' && this.pointers.has(e.pointerId)) pencil.pen();     // (a pencil only hovering over the screen does not count: fingers must still work then)
     const pt = this.pointers.get(e.pointerId);
     if (!pt) {
-      if (this.isTeacher && !this.assign && this.page && e.pointerType === 'mouse' && !e.target.closest('.zoom-pill, .sel-bar')) { if (this.tool === 'laser') this.laserMove(this.toPage(e)); else this.hoverMove(this.toPage(e)); }
+      if (this.isTeacher && !this.assign && this.page && e.pointerType === 'mouse' && !e.target.closest('.zoom-pill, .sel-bar, .rm-bigcam, .lib-nav, .lib-tap, .lib-no')) { if (this.tool === 'laser') this.laserMove(this.toPage(e)); else this.hoverMove(this.toPage(e)); }
       else if (this.isTeacher && !this.assign && this.page && e.pointerType === 'pen' && this.tool !== 'laser') this.hoverMove(this.toPage(e));
       return;
     }
@@ -1906,7 +1945,7 @@ export class BoardView {
     const ok = await confirmDialog({ title: `Remove ${p.name}?`, text: `${p.name} will be taken out of this class and everything they wrote will be deleted. This cannot be undone.`, confirmLabel: 'Remove student', danger: true });
     if (!ok) return;
     if (this.room) this.room.kick(p.id);
-    this.store.removePerson(p.id); this.participants = this.participants.filter(x => x.id !== p.id); this.renderInk(); this.renderPeoplePanel();
+    this.store.removePerson(p.id); this.store.emit('forget', p.id); this.participants = this.participants.filter(x => x.id !== p.id); this.renderInk(); this.renderPeoplePanel();
     toast(`${p.name} was removed.`, 'ok');
   }
 
@@ -1917,7 +1956,7 @@ export class BoardView {
     const doClear = all => {
       const ids = [];
       const pages = all ? this.store.pages.map(p => p.id) : [this.pageId];
-      for (const pid of pages) for (const o of this.store.pageObjects(pid)) if (!o.deleted) ids.push(o.id);
+      for (const pid of pages) for (const o of all ? this.store.allObjects(pid) : this.store.pageObjects(pid)) if (!o.deleted) ids.push(o.id);
       if (!ids.length) { toast('Nothing to clear.'); return; }
       this.store.setDeleted(ids, true); this.pushUndo({ t: 'delete', ids }); this.renderInk(); pages.forEach(p => this.thumbDirty(p));
       toast(`Cleared ${ids.length} mark${ids.length === 1 ? '' : 's'}. Undo brings them back.`, 'ok');

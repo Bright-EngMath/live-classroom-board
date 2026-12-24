@@ -49,7 +49,7 @@ export function shareDialog({ onStart, onPicture, onPdf, onLibrary }) {
   const m = modal({ title: 'Share', body: h('div', { class: 'rm-slist' },
     screen ? item('screen', 'Screen or tab', 'For a video with sound, pick a tab and tick the box for tab audio.', () => { m.close(); run(shareScreen); }) : null,
     item('file', 'My files', 'Pictures and PDFs go on the board. A video or sound plays for everyone.', () => file.click()),
-    item('library', 'Media library', 'Pick a game, video, sound or book. It opens for everyone, with its own sound.', () => { m.close(); onLibrary(); }),
+    item('library', 'Media library', 'Pick a game, video, sound or book. It opens as a page for everyone.', () => { m.close(); onLibrary(); }),
     screen ? null : h('p', { class: 'hint' }, 'To share a screen or a tab, open the room on a computer.'), file) });
   return m;
 }

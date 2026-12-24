@@ -47,6 +47,7 @@ const P = {
   sticker: '<path d="M4 4h16v10l-6 6H4z"/><path d="M20 14h-6v6"/><circle cx="9" cy="10" r="1.2"/><circle cx="14" cy="10" r="1.2"/><path d="M8.5 14c1 1.2 3.5 1.2 4.5 0"/>',
   tape: '<path d="M2 7l2 1.5L2 10l2 1.5L2 13l2 1.5L2 16h20l-2-1.5 2-1.5-2-1.5 2-1.5-2-1.5L22 7z"/><path d="M7 7v9M12 7v9M17 7v9"/>',
   sidebar: '<path d="M3 4h18v16H3z"/><path d="M9 4v16"/><path d="M5.4 8h1.2M5.4 11h1.2M5.4 14h1.2"/>',
+  touch: '<path d="M9 14V4.500a1.500 1.500 0 013 0V11l6 1.500V17l-2 4H9l-4.500-6L6 13.500 9 16"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   eyeoff: '<path d="M2 12s4-7 10-7c2 0 3.800.7 5.300 1.700M22 12s-4 7-10 7c-2 0-3.800-.7-5.300-1.700"/><path d="M9.900 9.900a3 3 0 004.200 4.200"/><path d="M3 3l18 18"/>',
   cam: '<path d="M3 7h12v10H3z"/><path d="M15 11l6-4v10l-6-4z"/>',

@@ -42,16 +42,18 @@ export class Checker {
   }
 }
 
-// ---- the key of this class stays on this device until the class ends, so loading the page again does not throw anybody out
-function db(mode, fn) {
+// ---- what stays on this device: the keys (so loading the page again does not throw anybody out) and the teacher's prepared lessons
+export function db(store, mode, fn) {
   return new Promise((ok, no) => {
     if (!globalThis.indexedDB) return ok(undefined);
-    const q = indexedDB.open('bem-class', 1); q.onupgradeneeded = () => q.result.createObjectStore('keys'); q.onerror = () => no(q.error);
-    q.onsuccess = () => { const d = q.result, t = d.transaction('keys', mode), r = fn(t.objectStore('keys')); t.oncomplete = () => { d.close(); ok(r && r.result); }; t.onerror = t.onabort = () => { d.close(); no(t.error); }; };
+    const q = indexedDB.open('bem-class', 2); q.onupgradeneeded = () => { for (const n of ['keys', 'lessons']) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n); }; q.onerror = () => no(q.error);
+    q.onblocked = () => no(new Error('This page is open in another tab. Close the other tab, then try again.'));
+    q.onsuccess = () => { const d = q.result; d.onversionchange = () => d.close(); const t = d.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => { d.close(); ok(r && r.result); }; t.onerror = t.onabort = () => { d.close(); no(t.error); }; };
   });
 }
+export const dropLike = (s, test) => { const q = s.getAllKeys(); q.onsuccess = () => { for (const k of q.result) if (test(String(k))) s.delete(k); }; return q; };
 const quiet = p => p.catch(e => { console.warn('keys', e && e.message); });
-export const keepKeys = (name, keys) => quiet(db('readwrite', s => s.put(keys, name)));
-export const findKeys = name => quiet(db('readonly', s => s.get(name)));
-export const dropKeys = name => quiet(db('readwrite', s => s.delete(name)));
-export const dropAllKeys = () => quiet(db('readwrite', s => s.clear()));
+export const keepKeys = (name, keys) => quiet(db('keys', 'readwrite', s => s.put(keys, name)));
+export const findKeys = name => quiet(db('keys', 'readonly', s => s.get(name)));
+export const dropKeys = name => quiet(db('keys', 'readwrite', s => s.delete(name)));
+export const dropOldKeys = start => quiet(db('keys', 'readwrite', s => dropLike(s, k => k.startsWith(start))));
