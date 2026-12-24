@@ -15,14 +15,16 @@ import { shareDialog } from './share.js';
 import { CONFIG } from '../config.js';
 import { friendlyError } from './db.js';
 import { Room } from './room.js';
-import { openAddPages, renameBoardDialog, PAGE_H } from './pages.js';
+import { openAddPages, addPagesToBoard, renameBoardDialog, PAGE_H } from './pages.js';
 
 const TOOLS = [
-  ['move', 'Move', 'move'], ['select', 'Select and move things', 'select'], ['pen', 'Pen', 'pen'], ['highlighter', 'Highlight', 'highlighter'], ['text', 'Text', 'text'],
+  ['move', 'Move', 'move'], ['select', 'Select and move things', 'select'], ['pen', 'Pen', 'pen'], ['marker', 'Marker (thick pen)', 'marker'], ['highlighter', 'Highlight', 'highlighter'], ['text', 'Text', 'text'],
   ['line', 'Line', 'line'], ['arrow', 'Arrow', 'arrow'], ['rect', 'Box', 'rect'], ['ellipse', 'Circle', 'ellipse'],
-  ['image', 'Picture', 'image'], ['sticker', 'Stickers', 'sticker'], ['tape', 'Washi tape', 'tape'], ['stamp', 'Stamp', 'check'], ['eraser', 'Eraser', 'eraser'], ['laser', 'Laser', 'laser'],
+  ['image', 'Picture', 'image'], ['sticker', 'Stickers', 'sticker'], ['tape', 'Washi tape', 'tape'], ['stamp', 'Stamp', 'check'], ['eraser', 'Eraser', 'eraser'], ['laser', 'Pointer', 'laser'],
 ];
 const fmtWhen = iso => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const MARKER_SIZES = [15, 24, 36];       // a marker is a pen with a wide tip (kept as a pen line, so every copy of the board can show it)
+const ROOM_COLORS = [...PEN_COLORS, ['Orange', '#E8730C'], ['Purple', '#7A3FA0'], ['Pink', '#E0468B'], ['Sky blue', '#1E9BD7']];
 const SHAPES = new Set(['line', 'arrow', 'rect', 'ellipse']);
 const STICKER_SIZES = [90, 150, 230], TAPE_W = [30, 44, 64];   // in page units (a page is 1000 wide)
 const stickerThumb = k => { const c = document.createElement('canvas'); c.width = c.height = 96; c.style.width = c.style.height = '46px'; drawSticker(c.getContext('2d'), k, 10, 10, 76, 76); return c; };
@@ -171,9 +173,9 @@ export class BoardView {
     this.drawerBack = h('div', { class: 'work-back', hidden: true, onclick: () => this.closeWork() });
     this.el = h('div', { class: 'board side-closed' }, this.elTop, this.stage, this.elSide, this.elOpts, this.fileInput, this.drawerBack, this.drawer);
     if (!this.assign) {        // live boards: the teaching room (cameras) and, for the teacher, the answer key
-      this.room = new Room({ store: this.store, isTeacher: this.isTeacher, keyButton: this.isTeacher ? cls => this.keyButton(cls) : null, onChange: () => this.onRoom() });
+      this.room = new Room({ store: this.store, isTeacher: this.isTeacher, keyButton: this.isTeacher ? cls => this.keyButton(cls) : null, onChange: () => this.onRoom(), onLayout: () => this.onResize(), onPicture: f => this.addPicture(f), onPdf: f => this.addPdf(f) });
       this.keyTabs = h('div', { class: 'ak-tabs', role: 'group', 'aria-label': 'What to show', hidden: true });
-      this.el.classList.add('has-room'); this.el.append(this.room.bar, this.room.strip, this.keyTabs);
+      this.el.classList.add('has-room'); this.el.append(this.room.bar, this.room.strip, this.room.screen, this.keyTabs); this.room.setWidth();
     }
     this.root.replaceChildren(this.el);
 
@@ -258,9 +260,8 @@ export class BoardView {
         this.btnPriv = h('button', { class: 'tbtn priv', onclick: () => this.setPrivate(!this.privateMode) });
         this.elPrivTag = h('span', { class: 'tag warn', hidden: true }, 'Private');
         if (this.room) {        // (not on the page of an assignment)
-          this.btnRoom = h('button', { class: 'btn sm primary rm-top', onclick: () => this.room.start() }, iconEl('cam', 20), 'Start room');
-          this.btnRoomEnd = this.room.endButton('btn sm rm-top end'); this.btnRoomEnd.hidden = true;
-          Rt.push(this.btnRoom, this.btnRoomEnd, this.keyButton('tbtn rm-top'), h('span', { class: 'tsep rm-top' }));
+          this.btnRoom = h('button', { class: 'btn sm primary rm-top', onclick: () => this.room.start() }, iconEl('cam', 20), 'Enter classroom');
+          Rt.push(this.btnRoom, this.keyButton('tbtn rm-top'), h('span', { class: 'tsep rm-top' }));
         }
         Rt.push(this.elPrivTag, this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, h('span', { class: 'tsep' }), this.btnPeople, this.btnTimer, this.btnShare);
       }
@@ -426,6 +427,8 @@ export class BoardView {
 
   // ----------------------------------------------------------------- tools rail
   get locked() { return !this.isTeacher && !!this.lockReason(); }
+  get ink() { return this.tool === 'marker' ? 'pen' : this.tool; }           // what the tool writes
+  get inkSizes() { return this.tool === 'marker' ? MARKER_SIZES : PEN_SIZES; }
   toolAllowed(t) {
     if (t === 'laser') return this.isTeacher && !this.assign;
     if (t === 'stamp') return this.isTeacher;
@@ -471,7 +474,7 @@ export class BoardView {
   // the little panel under the toolbar: colours and sizes of the current tool
   renderOpts() {
     const o = this.elOpts, t = this.tool, kids = [];
-    const colored = t === 'pen' || t === 'highlighter' || t === 'text' || SHAPES.has(t);
+    const colored = t === 'pen' || t === 'marker' || t === 'highlighter' || t === 'text' || SHAPES.has(t);
     const sizes = (onPick, cur = this.sizeIdx) => [0, 1, 2].map(i => h('button', { class: 'sz', 'aria-label': ['Thin', 'Medium', 'Thick'][i], title: ['Thin', 'Medium', 'Thick'][i], 'aria-pressed': String(cur === i), onclick: () => onPick(i) }, h('i', { style: { height: [2, 4, 8][i] + 'px' } })));
     if (t === 'stamp') {
       kids.push(h('div', { class: 'grp', role: 'group', 'aria-label': 'Stamp' }, STAMPS.map(([k, name]) =>
@@ -483,7 +486,7 @@ export class BoardView {
         [[false, 'Solid'], [true, 'See-through']].map(([k, label]) => h('button', { class: 'btn sm' + (this.stampSee === k ? ' on' : ''), 'aria-pressed': String(this.stampSee === k), title: k ? 'Like a highlighter: you can still read the writing under it' : 'Full colour', onclick: () => { this.stampSee = k; try { localStorage.setItem('bem-stamp-see', k ? '1' : '0'); } catch (e) { /* fine */ } this.renderOpts(); } }, label))));
       kids.push(h('span', { class: 'note' }, 'Tap the page to place it'));
     } else if (colored) {
-      const pal = t === 'highlighter' ? HL_COLORS : (this.copy ? STUDENT_ASSIGN_COLORS : PEN_COLORS), cur = t === 'highlighter' ? this.hlColor : this.color;
+      const pal = t === 'highlighter' ? HL_COLORS : (this.copy ? STUDENT_ASSIGN_COLORS : this.room ? ROOM_COLORS : PEN_COLORS), cur = t === 'highlighter' ? this.hlColor : this.color;
       const setCol = hex => { if (t === 'highlighter') this.hlColor = hex; else this.color = hex; this.applyEditorStyle(); };
       const mine = this.recentColors.filter(x => !pal.some(([, y]) => y === x));
       if (isHex(cur) && !pal.some(([, y]) => y === cur) && !mine.includes(cur)) mine.unshift(cur);
@@ -502,7 +505,7 @@ export class BoardView {
       kids.push(h('span', { class: 'sep' }), h('div', { class: 'grp', role: 'group', 'aria-label': 'Size' }, sizes(i => { this.sizeIdx = i; this.applyEditorStyle(); this.renderOpts(); })));
       if (t === 'rect' || t === 'ellipse') kids.push(h('span', { class: 'sep' }), h('div', { class: 'grp', role: 'group', 'aria-label': 'Fill' },
         [[0, 'Outline'], [1, 'Solid'], [2, 'See-through']].map(([k, label]) => h('button', { class: 'btn sm' + (this.shapeFill === k ? ' on' : ''), 'aria-pressed': String(this.shapeFill === k), title: k === 2 ? 'Colour like a highlighter: you can still read what is under it' : label, onclick: () => { this.shapeFill = k; try { localStorage.setItem('bem-shape-fill', String(k)); } catch (e) { /* fine */ } this.renderOpts(); } }, label))));
-      if (t === 'pen' || t === 'highlighter') kids.push(h('span', { class: 'sep' }), h('button', { class: 'btn sm' + (pencil.straight ? ' on' : ''), 'aria-pressed': String(pencil.straight), title: 'While you draw with the pencil, rest one finger of your other hand on the screen to make the line straight', onclick: () => pencil.toggleStraight() }, 'Finger = straight line'));
+      if (t === 'pen' || t === 'marker' || t === 'highlighter') kids.push(h('span', { class: 'sep' }), h('button', { class: 'btn sm' + (pencil.straight ? ' on' : ''), 'aria-pressed': String(pencil.straight), title: 'While you draw with the pencil, rest one finger of your other hand on the screen to make the line straight', onclick: () => pencil.toggleStraight() }, 'Finger = straight line'));
     } else if (t === 'eraser') {
       kids.push(h('div', { class: 'grp', role: 'group', 'aria-label': 'Eraser type' }, [['part', 'Rub out a part'], ['whole', 'Remove a whole line']].map(([k, label]) =>
         h('button', { class: 'btn sm' + (this.eraseMode === k ? ' on' : ''), 'aria-pressed': String(this.eraseMode === k), onclick: () => { this.eraseMode = k; try { localStorage.setItem('bem-erase-mode', k); } catch (e) { /* fine */ } this.renderOpts(); } }, label))));
@@ -524,11 +527,17 @@ export class BoardView {
       kids.push(h('button', { class: 'btn primary sm', onclick: () => { this.popOpen = false; this.renderOpts(); this.pickPicture(); } }, iconEl('image', 18), 'Add a picture'),
         h('span', { class: 'note' }, 'Drag a picture to move it, drag its corner to resize.'));
     } else {
-      const notes = { select: 'Tap something to pick it, or draw a loop around things. Then drag to move, drag the corner to resize.', eraser: 'Touch a mark to remove it. Undo brings it back.', laser: 'Move over the page: everyone sees a red dot.' };
+      const notes = { select: 'Tap something to pick it, or draw a loop around things. Then drag to move, drag the corner to resize.', eraser: 'Touch a mark to remove it. Undo brings it back.', laser: 'Move over the page: everyone sees a red dot. It leaves no mark.' };
       if (notes[t]) kids.push(h('span', { class: 'note' }, notes[t]));
     }
+    // live boards: the colours are always there. Tapping one with a tool that has no colour picks up the pen
+    const folded = !this.popOpen && (t === 'sticker' || t === 'tape' || t === 'image');
+    if (this.room && !this.locked && !colored) {
+      if (folded) kids.length = 0;
+      kids.unshift(h('div', { class: 'grp', role: 'group', 'aria-label': 'Write in a colour' }, ROOM_COLORS.map(([name, hex]) => h('button', { class: 'sw', style: { background: hex }, 'aria-label': `Write in ${name.toLowerCase()}`, title: name, 'aria-pressed': 'false', onclick: () => { this.color = hex; this.setTool('pen'); } }))), ...(kids.length ? [h('span', { class: 'sep' })] : []));
+    }
     if (this.editor) kids.push(h('button', { class: 'btn primary sm', onclick: () => this.commitEditor() }, iconEl('check', 18), 'Done'));
-    o.hidden = !kids.length || (!this.popOpen && (t === 'sticker' || t === 'tape' || t === 'image'));       // these panels fold away until the tool button is tapped again
+    o.hidden = !kids.length || (folded && !(this.room && !this.locked));       // these panels fold away until the tool button is tapped again
     o.replaceChildren(...kids);
     this.updateUndo(); this.updatePager();
   }
@@ -738,8 +747,20 @@ export class BoardView {
 
   // ===================================================================== teaching room and answer key (live boards)
   onRoom() {
-    if (this.btnRoom) { this.btnRoom.hidden = this.room.in; this.btnRoom.disabled = !!this.room.busy; this.btnRoomEnd.hidden = !this.room.in; }
+    if (this.btnRoom) { this.btnRoom.hidden = this.room.in; this.btnRoom.disabled = !!this.room.busy; }
+    if (this.room) this.el.classList.toggle('sharing', this.room.sharing);
     requestAnimationFrame(() => { this.fitTop(); this.placePop(); });
+  }
+  // a PDF from the Share window: its pages go to the end of this board, and everyone gets them
+  async addPdf(file) {
+    if (this.pdfBusy) return toast('The last PDF is still being added.');
+    this.pdfBusy = true; toast('Adding the PDF pages…');
+    try {
+      const st = this.store, had = new Set(st.pages.map(p => p.id)), n = await addPagesToBoard(this.sb, st.boardId, st.pages.length ? Math.max(...st.pages.map(p => p.idx)) + 1 : 0, { source: 'pdf', files: [file] });
+      toast(`${n} page${n === 1 ? '' : 's'} added.`, 'ok'); await st.resync(); st.sendResync();
+      const first = st.pages.find(p => !had.has(p.id)); if (first) this.setPage(first.id);
+    } catch (e) { toast(friendlyError(e), 'bad'); }
+    finally { this.pdfBusy = false; }
   }
   keyButton(cls = 'btn sm') { return h('button', { class: cls + ' ak-open', 'aria-pressed': String(!!this.key), title: 'Answer key: only you see it', 'aria-label': 'Answer key', onclick: () => this.toggleKey() }, iconEl('key', 22), h('span', { class: 'lbl' }, 'Answer key')); }
   async toggleKey() {
@@ -884,14 +905,14 @@ export class BoardView {
   }
 
   // ---- instruments (protractor, ruler, compass)
-  penWidth() { return PEN_SIZES[this.sizeIdx]; }
+  penWidth() { return this.inkSizes[this.sizeIdx]; }
   // the compass draws a circle or an arc: it becomes an ordinary pen stroke (so it can be undone, erased, moved by the teacher, and seen live)
   addCompassArc(cx, cy, R, a0, sweep) {
     if (!this.page || (this.locked && !this.isTeacher)) { toast('Writing is locked by your teacher.', 'bad'); return; }
     const n = Math.max(8, Math.ceil(Math.abs(sweep) / (Math.PI / 90))), p = [];
     for (let i = 0; i <= n; i++) { const t = a0 + sweep * i / n; p.push(cx + R * Math.cos(t), cy + R * Math.sin(t)); }
     if (Math.abs(sweep) >= 2 * Math.PI - 1e-6) { p[p.length - 2] = p[0]; p[p.length - 1] = p[1]; }   // a full circle closes exactly
-    this.cur = { id: uuid(), type: 'pen', page_id: this.pageId, deleted: false, data: { c: this.color, s: PEN_SIZES[this.sizeIdx], pr: 0, p: p.map(v => Math.round(v * 20) / 20) } };
+    this.cur = { id: uuid(), type: 'pen', page_id: this.pageId, deleted: false, data: { c: this.color, s: this.inkSizes[this.sizeIdx], pr: 0, p: p.map(v => Math.round(v * 20) / 20) } };
     this.sentTo = 0; this.curByPen = false; this.finishCur();
   }
   onInstrChange(state) {
@@ -1238,11 +1259,11 @@ export class BoardView {
     const panning = this.tool === 'move' || e.button === 1 || this.spaceDown || (!this.toolAllowed(this.tool));
     if (panning) { this.startPan(e); return; }
     const p = this.toPage(e); this.downAt = { x: e.clientX, y: e.clientY, p, moved: false, fs: e.pointerType === 'touch' && pencil.only && this.tool === 'stamp' };
-    const t = this.tool;
+    const t = this.ink;
     if (t === 'select') { this.selDown(p, e); return; }
     if (t === 'pen' || t === 'highlighter') {
       const pr = e.pointerType === 'pen' && t === 'pen';
-      const data = { c: t === 'pen' ? this.color : this.hlColor, s: (t === 'pen' ? PEN_SIZES : HL_SIZES)[this.sizeIdx], pr: pr ? 1 : 0, p: pr ? [p.x, p.y, e.pressure || 0.5] : [p.x, p.y] };
+      const data = { c: t === 'pen' ? this.color : this.hlColor, s: (t === 'pen' ? this.inkSizes : HL_SIZES)[this.sizeIdx], pr: pr ? 1 : 0, p: pr ? [p.x, p.y, e.pressure || 0.5] : [p.x, p.y] };
       this.clearStroke(); this.cur = { id: uuid(), type: t, page_id: this.pageId, data, deleted: false }; this.sentTo = 0; this.straight = false; this.strokeStartedAt = performance.now(); this.curByPen = e.pointerType === 'pen';
       this.sendCur(); this.requestLive();
     } else if (t === 'tape') {
@@ -1283,7 +1304,7 @@ export class BoardView {
     if (!this.downAt) return;
     if (Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > 5) this.downAt.moved = true;
     if (this.downAt.fs && this.downAt.moved) { const d0 = this.downAt; this.downAt = null; this.startPanFrom({ x: d0.x, y: d0.y }); this.updatePan(e); return; }     // (a finger on the stamp tool: a tap stamps, a drag moves the page)
-    const t = this.tool;
+    const t = this.ink;
     if (this.cur && (t === 'pen' || t === 'highlighter') && this.straight) {
       // a finger is resting: the line goes straight from where it started to where the pencil is now
       const d = this.cur.data, stride = d.pr ? 3 : 2, p = this.toPage(e);
@@ -1347,7 +1368,7 @@ export class BoardView {
       return;
     }
     if (this.suppress) { if (!this.pointers.size) this.suppress = false; return; }
-    const t = this.tool, da = this.downAt; this.downAt = null;
+    const t = this.ink, da = this.downAt; this.downAt = null;
     // A plain stylus (or a finger) can lose contact for a moment when it is pressed lightly. Wait a beat: if it lands again right there, it is the same line.
     if (e.pointerType === 'touch' && this.cur && !this.curByPen && (t === 'pen' || t === 'highlighter') && this.cur.data.p.length >= 6 && !this.pointers.size && !this.straight) {
       this.lastEnd = { x: e.clientX, y: e.clientY }; clearTimeout(this.endT); this.endT = setTimeout(() => this.endPending(), 110); return;
@@ -1400,7 +1421,7 @@ export class BoardView {
   // the line written by a finger or stylus is closed (saved) a moment after it was lifted
   endPending() {
     clearTimeout(this.endT); this.endT = 0;
-    const t = this.tool;
+    const t = this.ink;
     if (this.cur && !this.curByPen && (this.cur.type === 'pen' || this.cur.type === 'highlighter')) {
       const d = this.cur.data, stride = d.pr ? 3 : 2;
       d.p = simplify(d.p, stride, 0.3).map(v => Math.round(v * 20) / 20);
@@ -1412,7 +1433,7 @@ export class BoardView {
   // or the line that was just finished (within 3 seconds). A quick tap, a drag, or a second finger (undo / redo / zoom) does not.
   armStraight(e) {
     this.cancelHold();
-    if (!pencil.straight || !(this.tool === 'pen' || this.tool === 'highlighter')) return;
+    if (!pencil.straight || !(this.ink === 'pen' || this.ink === 'highlighter')) return;
     if ((e.width || 0) > 70 || (e.height || 0) > 70) return;                          // a whole hand, not one finger
     const live = !!this.cur && (this.cur.type === 'pen' || this.cur.type === 'highlighter') && [...this.pointers.values()].some(p => p.type === 'pen');
     const L = this.lastStroke, recent = !live && !this.cur && !!L && performance.now() - L.t < 3000;
