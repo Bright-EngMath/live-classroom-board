@@ -25,6 +25,7 @@ const TOOLS = [
 const fmtWhen = iso => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const MARKER_SIZES = [15, 24, 36];       // a marker is a pen with a wide tip (kept as a pen line, so every copy of the board can show it)
 const ROOM_COLORS = [...PEN_COLORS, ['Orange', '#E8730C'], ['Purple', '#7A3FA0'], ['Pink', '#E0468B'], ['Sky blue', '#1E9BD7']];
+const STRIP = ['pen', 'highlighter', 'eraser', 'select'];       // live boards: the tools that are always on the small toolbar; the rest is under More
 const SHAPES = new Set(['line', 'arrow', 'rect', 'ellipse']);
 const STICKER_SIZES = [90, 150, 230], TAPE_W = [30, 44, 64];   // in page units (a page is 1000 wide)
 const stickerThumb = k => { const c = document.createElement('canvas'); c.width = c.height = 96; c.style.width = c.style.height = '46px'; drawSticker(c.getContext('2d'), k, 10, 10, 76, 76); return c; };
@@ -87,7 +88,7 @@ export class BoardView {
     this.following = false; this.followSeq = null; this.lastT = 0; this.lastKey = ''; this.remoteLast = null; this.fl = this.isTeacher ? { ...((store.board && store.board.follow) || {}) } : null; this.online = new Map(); this.panel = null; this.focusPerson = null;
     this.tap = new TwoFingerTap(); this.palmAt = -1e9; this.imgSel = null; this.imgDrag = null; this.sel = new Set(); this.selDrag = null; this.lasso = null; this.pageSel = null; try { this.shapeFill = Math.min(2, Math.max(0, parseInt(localStorage.getItem('bem-shape-fill') || '0', 10) || 0)); } catch (e) { this.shapeFill = 0; } this.recentColors = loadRecent();
     this.eraseMode = (() => { try { return localStorage.getItem('bem-erase-mode') === 'whole' ? 'whole' : 'part'; } catch (e) { return 'part'; } })(); this.eraseSizeIdx = 1; this.popOpen = true; this.stickerKind = 'bunny'; this.stickerGroup = 'cute'; this.tapeKind = 'gingham'; this.eraseIds = null; this.eraseAdd = null; this.eraseLast = null; this.baseTok = 0; this.thumbs = new Map(); this.thumbQueue = []; this.thumbBusy = 0;
-    this.participants = []; this.spaceDown = false;
+    this.participants = []; this.spaceDown = false; this.palSet = null; this.moreOpen = false; this.folded = false;
   }
 
   // ===================================================================== build
@@ -172,6 +173,11 @@ export class BoardView {
     this.drawer = h('aside', { class: 'work-drawer', 'aria-label': 'My work', hidden: true });
     this.drawerBack = h('div', { class: 'work-back', hidden: true, onclick: () => this.closeWork() });
     this.el = h('div', { class: 'board side-closed' }, this.elTop, this.stage, this.elSide, this.elOpts, this.fileInput, this.drawerBack, this.drawer);
+    if (!this.assign) {        // live boards: a small toolbar on the board itself, with the colours and "More" beside it
+      this.elMore = h('div', { class: 'fl-more', hidden: true, role: 'group', 'aria-label': 'More' }); this.moreTools = h('div', { class: 'fl-grid' }); this.moreClass = h('div', { class: 'fl-list' }); this.elMore.append(this.moreTools, this.moreClass);
+      this.elRail.className = 'fl-strip'; this.dock = h('div', { class: 'fl-dock' }, this.elRail, this.elOpts, this.elMore); this.stage.after(this.dock);
+      this.stage.addEventListener('pointerdown', () => { if (this.moreOpen) { this.moreOpen = false; this.drawDock(); } }, true);
+    }
     if (!this.assign) {        // live boards: the teaching room (cameras) and, for the teacher, the answer key
       this.room = new Room({ store: this.store, isTeacher: this.isTeacher, keyButton: this.isTeacher ? cls => this.keyButton(cls) : null, onChange: () => this.onRoom(), onLayout: () => this.onResize(), onPicture: f => this.addPicture(f), onPdf: f => this.addPdf(f) });
       this.keyTabs = h('div', { class: 'ak-tabs', role: 'group', 'aria-label': 'What to show', hidden: true });
@@ -189,7 +195,7 @@ export class BoardView {
     s.addEventListener('contextmenu', e => e.preventDefault());
     this.tick = setInterval(() => this.renderStatusTime(), 5000);
     // a resting hand must not press the colours or any button while the pencil is writing
-    const ui = '.b-top, .b-pop, .zoom-pill, .b-side, .rm-strip, .rm-bar';
+    const ui = '.b-top, .b-pop, .fl-dock, .zoom-pill, .b-side, .rm-strip, .rm-bar';
     this.el.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && this.penActive() && e.target.closest && e.target.closest(ui)) { e.preventDefault(); e.stopPropagation(); this.palmAt = performance.now(); } }, true);
     this.el.addEventListener('click', e => { if (performance.now() - this.palmAt < 700 && e.target.closest && e.target.closest(ui)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   }
@@ -199,6 +205,7 @@ export class BoardView {
   // Measure the three parts of the bar. When they do not all fit on one row, the tools go to their own row below.
   fitTop() {
     const top = this.elTop; if (!top || !this.tbLeft || !this.elRail || !this.tbRight || !top.isConnected) return;
+    if (this.dock) return;        // (live boards: one short row, the tools are on the board)
     const sum = el => [...el.children].reduce((n, c) => n + (c.hidden ? 0 : c.getBoundingClientRect().width), 0) + Math.max(0, el.children.length - 1) * 4 + 4;
     const rail = [...this.elRail.children].reduce((n, c) => n + (c.hidden ? 0 : c.getBoundingClientRect().width), 0) + Math.max(0, this.elRail.children.length - 1) * 2 + 16;     // (its natural width: below the bar it is stretched to the full width)
     const need = sum(this.tbLeft) + rail + sum(this.tbRight) + 40 + 24;
@@ -255,17 +262,18 @@ export class BoardView {
         this.btnLock = tb('lock', 'Lock writing', () => this.toggleLock()); this.btnLock.setAttribute('aria-pressed', 'false');
         this.btnClear = tb('clear', 'Clear the board', () => this.clearDialog());
         this.btnShare = tb('share', 'Share with students', () => this.shareDialog());
-        this.btnPeople = h('button', { class: 'tbtn', title: 'People', 'aria-label': 'People', onclick: () => this.togglePanel('people') }, iconEl('people', 22), h('b', { class: 'cnt' }, '0'));
+        this.btnPeople = h('button', { class: 'tbtn', title: 'People', 'aria-label': 'People', onclick: () => this.togglePanel('people') }, iconEl('people', 22), this.room ? h('span', { class: 'lbl' }, 'People') : null, h('b', { class: 'cnt' }, '0'));
         this.btnTimer = tb('timer', 'Class timer', () => this.timerCtl.dialog());
         this.btnPriv = h('button', { class: 'tbtn priv', onclick: () => this.setPrivate(!this.privateMode) });
         this.elPrivTag = h('span', { class: 'tag warn', hidden: true }, 'Private');
         if (this.room) {        // (not on the page of an assignment)
           this.btnRoom = h('button', { class: 'btn sm primary rm-top', onclick: () => this.room.start() }, iconEl('cam', 20), 'Enter classroom');
-          Rt.push(this.btnRoom, this.keyButton('tbtn rm-top'), h('span', { class: 'tsep rm-top' }));
-        }
-        Rt.push(this.elPrivTag, this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, h('span', { class: 'tsep' }), this.btnPeople, this.btnTimer, this.btnShare);
+          this.btnEnd = this.room.endButton('btn sm danger', 'End class'); this.btnEnd.hidden = !this.room.in;
+          Rt.push(this.elPrivTag, this.btnRoom, this.btnShare, this.keyButton('tbtn'), this.btnEnd);
+          this.moreClass.replaceChildren(this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, this.btnPeople, this.btnTimer, this.btnPages);
+        } else Rt.push(this.elPrivTag, this.btnPriv, this.btnFollow, this.btnLock, this.btnClear, h('span', { class: 'tsep' }), this.btnPeople, this.btnTimer, this.btnShare);
       }
-      Rt.push(this.btnPages);
+      if (!this.room) Rt.push(this.btnPages); else if (!this.isTeacher) this.moreClass.replaceChildren(this.btnPages);
     }
     if (this.workPanel && !this.isTeacher) { const at = L[0] && /back|boards/i.test((L[0].getAttribute && L[0].getAttribute('aria-label')) || '') ? 1 : 0; L.splice(at, 0, tb('sidebar', 'My work', () => this.openWork())); }     // a student: the list of all their work, in a bar that slides out from the left (right next to the back arrow)
     L.splice(L.indexOf(this.elStatus) + 1, 0, this.timerCtl.el);
@@ -442,7 +450,7 @@ export class BoardView {
     items.push(this.btnUndo, this.btnRedo, h('span', { class: 'tsep' }));
     for (const [id, label, ic] of TOOLS) {
       if ((id === 'laser' && !(this.isTeacher && !this.assign)) || (id === 'stamp' && !this.isTeacher)) continue;
-      items.push(h('button', { class: 'tbtn tool', 'aria-pressed': String(this.tool === id), disabled: !this.toolAllowed(id), 'data-tool': id, title: label, 'aria-label': label, onclick: () => { if (id === this.tool && (id === 'sticker' || id === 'tape' || id === 'image')) { this.popOpen = !this.popOpen; this.renderOpts(); } else this.setTool(id); } }, iconEl(ic, 22)));
+      items.push(h('button', { class: 'tbtn tool', 'aria-pressed': String(this.tool === id), disabled: !this.toolAllowed(id), 'data-tool': id, title: label, 'aria-label': label, onclick: () => { if (id === this.tool && (id === 'sticker' || id === 'tape' || id === 'image')) { this.popOpen = !this.popOpen; this.renderOpts(); } else if (id === this.tool && this.dock) { this.palSet = !this.palOpen; this.moreOpen = false; this.renderRail(); this.renderOpts(); this.refit(); } else { this.moreOpen = false; if (this.dockBottom && this.dock) this.palSet = false; this.setTool(id); } } }, iconEl(ic, 22)));
       if (id === 'select' || id === 'ellipse') items.push(h('span', { class: 'tsep' }));
     }
     items.push(h('span', { class: 'tsep' }));
@@ -451,9 +459,32 @@ export class BoardView {
     }
     const only = pencil.only;
     items.push(h('span', { class: 'tsep' }), h('button', { class: 'tbtn pencil-only', 'aria-pressed': String(only), title: only ? 'Pencil only is ON: fingers move and zoom the page, they do not write. Tap to let fingers write' : 'Pencil only is OFF: fingers can write. Tap to write with the pencil only', 'aria-label': only ? 'Pencil only is on. Tap to let fingers write' : 'Pencil only is off. Tap to write with the pencil only', onclick: () => pencil.toggle() }, iconEl('hand', 22)));
-    this.elRail.replaceChildren(...items);
+    if (this.dock) this.drawDock(items); else this.elRail.replaceChildren(...items);
     this.updateUndo();
   }
+
+  // ---- the small toolbar on a live board
+  get dockBottom() { return innerHeight >= 500 && (innerWidth < 900 || innerHeight > innerWidth); }         // phones and an iPad held upright: along the bottom; otherwise upright at the left
+  get palOpen() { return this.palSet !== null ? this.palSet : !this.dockBottom && (this.stage.clientWidth || 1100) >= 1000; }       // (a wide screen has room for the colours; elsewhere they open with a tap)
+  drawDock(items) {
+    if (!this.dock) return;
+    if (items) {
+      const tool = id => items.find(e => e.dataset && e.dataset.tool === id), b = (label, fn, ...kids) => h('button', { class: 'tbtn', title: label, 'aria-label': label, onclick: fn }, ...kids), first = STRIP.map(tool);
+      this.btnFold = b('Fold the toolbar', () => { this.folded = !this.folded; this.moreOpen = false; this.drawDock(); this.renderOpts(); });
+      this.btnCol = b('Colour and size', () => { this.moreOpen = false; this.palSet = !this.palOpen; this.drawDock(); this.renderOpts(); this.refit(); }, h('i', { class: 'fl-col' }));
+      this.btnMore = b('More', () => { this.moreOpen = !this.moreOpen; if (this.dockBottom) this.palSet = false; this.drawDock(); this.renderOpts(); }, iconEl('more', 22));
+      this.elRail.replaceChildren(this.btnFold, ...first, this.btnCol, this.btnUndo, this.btnMore);
+      this.moreTools.replaceChildren(...items.filter(e => !first.includes(e) && e !== this.btnUndo && !e.classList.contains('tsep')));
+    }
+    if (!this.btnMore) return;
+    const bottom = this.dockBottom; this.el.classList.toggle('dock-bottom', bottom); this.dock.classList.toggle('folded', this.folded);
+    for (const e of [...this.elRail.children].slice(1)) e.hidden = this.folded;
+    const label = this.folded ? 'Open the toolbar' : 'Fold the toolbar'; this.btnFold.title = label; this.btnFold.setAttribute('aria-label', label); this.btnFold.replaceChildren(iconEl(this.folded ? 'pen' : bottom ? 'down' : 'left', 18));
+    this.btnCol.firstChild.style.background = this.tool === 'highlighter' ? this.hlColor : this.color; this.btnCol.setAttribute('aria-expanded', String(this.palOpen));
+    this.btnMore.setAttribute('aria-expanded', String(this.moreOpen)); this.btnMore.setAttribute('aria-pressed', String(this.moreOpen || !STRIP.includes(this.tool)));
+    this.elMore.hidden = !this.moreOpen || this.folded;
+  }
+  refit() { this.rectCache = null; if (this.autoFit && this.page) { this.fitNow(); this.applyView(); } }
 
   updateUndo() { if (this.btnUndo) { this.btnUndo.disabled = !this.undoStack.length; this.btnRedo.disabled = !this.redoStack.length; } }
 
@@ -498,7 +529,7 @@ export class BoardView {
         setCol(inp.value); this.recentColors = [inp.value, ...this.recentColors.filter(x => x !== inp.value)].slice(0, 8); saveRecent(this.recentColors); this.renderOpts();
       });
       kids.push(h('div', { class: 'grp wrap', role: 'group', 'aria-label': 'Colour' },
-        pal.map(([name, hex]) => h('button', { class: 'sw', style: { background: hex }, 'aria-label': name, title: name, 'aria-pressed': String(cur === hex), onclick: () => { setCol(hex); this.renderOpts(); } })),
+        pal.map(([name, hex]) => h('button', { class: 'sw', style: { background: hex }, 'aria-label': name, title: name, 'aria-pressed': String(cur === hex), onclick: () => { setCol(hex); if (this.dock && this.dockBottom) this.palSet = false; this.renderOpts(); } })),
         mine.map(hex => this.colorEdit ? this.editableColour(hex, cur, setCol, pal) : h('button', { class: 'sw', style: { background: hex }, 'aria-label': 'My colour ' + hex, title: 'My colour', 'aria-pressed': String(cur === hex), onclick: () => { setCol(hex); this.renderOpts(); } })),
         h('label', { class: 'sw custom', title: 'Choose any colour' }, inp, h('span', { 'aria-hidden': 'true' }, '+')),
         mine.length || this.colorEdit ? h('button', { class: 'btn sm cedit' + (this.colorEdit ? ' on' : ''), 'aria-pressed': String(!!this.colorEdit), title: 'Change or delete the colours you added', onclick: () => { this.colorEdit = !this.colorEdit; this.renderOpts(); } }, this.colorEdit ? 'Done' : 'Edit') : null));
@@ -538,6 +569,10 @@ export class BoardView {
     }
     if (this.editor) kids.push(h('button', { class: 'btn primary sm', onclick: () => this.commitEditor() }, iconEl('check', 18), 'Done'));
     o.hidden = !kids.length || (folded && !(this.room && !this.locked));       // these panels fold away until the tool button is tapped again
+    if (this.dock) {
+      const need = this.editor || (this.popOpen && (t === 'sticker' || t === 'tape' || t === 'stamp'));        // (these have to be seen to be used)
+      o.hidden = this.folded || this.moreOpen || !kids.length || !(this.palOpen || need); o.classList.toggle('wide', t === 'sticker' || t === 'tape' || t === 'stamp'); this.drawDock();
+    }
     o.replaceChildren(...kids);
     this.updateUndo(); this.updatePager();
   }
@@ -690,7 +725,7 @@ export class BoardView {
   updateMyPageButtons() { if (!this.btnDelMine) return; const cur = this.store.pages.find(p => p.id === this.pageId); this.btnDelMine.hidden = !(cur && cur.owner_id); }
 
   // is the whole width of the page on the screen? (then a sideways swipe means "turn the page", not "move the page")
-  fitsAcross() { const { w } = this.stageSize(); return 1000 * this.view.s <= w - 24 + 1; }
+  fitsAcross() { const { w } = this.stageSize(); return 1000 * this.view.s <= w - this.insetLeft() - 24 + 1; }
   // go to the next or the previous page with a short slide, like paper; at the first or last page the sheet just nudges
   turnPage(dir, vertical = false) {
     const before = this.pageId; this.goPage(dir);
@@ -740,14 +775,12 @@ export class BoardView {
 
   placePop() {
     if (!this.elOpts || !this.elTop) return;
-    if (!this.room) { this.elOpts.style.top = (this.elTop.offsetHeight + 10) + 'px'; return; }
-    const s = this.stage, st = this.elOpts.style;        // cameras or the answer key take a part of the screen: the colours stay above the page itself
-    st.top = (s.offsetTop + 10) + 'px'; st.left = (s.offsetLeft + s.offsetWidth / 2) + 'px'; st.maxWidth = Math.max(200, s.offsetWidth - 16) + 'px';
+    if (!this.dock) this.elOpts.style.top = (this.elTop.offsetHeight + 10) + 'px';
   }
 
   // ===================================================================== teaching room and answer key (live boards)
   onRoom() {
-    if (this.btnRoom) { this.btnRoom.hidden = this.room.in; this.btnRoom.disabled = !!this.room.busy; }
+    if (this.btnRoom) { this.btnRoom.hidden = this.room.in; this.btnRoom.disabled = !!this.room.busy; this.btnEnd.hidden = !this.room.in; }
     if (this.room) this.el.classList.toggle('sharing', this.room.sharing);
     requestAnimationFrame(() => { this.fitTop(); this.placePop(); });
   }
@@ -771,7 +804,7 @@ export class BoardView {
       const { AnswerKey } = await import('./answerkey.js');        // loaded only here, so a student's page never holds any of it
       if (!this.el.isConnected) return;
       this.key = new AnswerKey({ onResize: () => this.onResize(), onClose: () => { this.key = null; this.showKey(false); } });
-      this.el.append(this.key.el); this.showKey(true);
+      this.el.append(this.key.el); this.showKey(true); this.key.pickFromLibrary();
     } catch (e) { console.error(e); toast('The answer key could not open. Check your internet and try again.', 'bad'); }
     finally { this.keyBusy = false; }
   }
@@ -784,23 +817,25 @@ export class BoardView {
     setTimeout(() => this.onResize(), 30);
   }
 
-  onResize() { this.rectCache = null; this.placePop(); if (!this.isTeacher && this.following && this.remoteLast && this.page) { this.applyRemoteView(this.remoteLast, true); return; } if (this.autoFit && this.page) { this.fitNow(false); this.applyView(); } }
+  onResize() { this.rectCache = null; this.placePop(); if (this.dock && (this.dockBottom !== this.el.classList.contains('dock-bottom') || this.palOpen !== this.wasPal)) { this.wasPal = this.palOpen; this.drawDock(); this.renderOpts(); } if (!this.isTeacher && this.following && this.remoteLast && this.page) { this.applyRemoteView(this.remoteLast, true); return; } if (this.autoFit && this.page) { this.fitNow(false); this.applyView(); } }
 
   stageSize() { return { w: this.stage.clientWidth || 800, h: this.stage.clientHeight || 600 }; }
 
-  insetBottom() { return 62; }   // room under the page for the zoom and page buttons, so they never hide the writing
+  insetLeft() { return !this.dock || this.dockBottom ? 0 : this.elOpts.hidden || this.elOpts.classList.contains('wide') ? 54 : 58 + (this.elOpts.offsetWidth || 0); }       // the toolbar at the left edge: the page starts beside it
+  insetBottom() { return this.dock && this.dockBottom ? 112 : 62; }   // room under the page for the zoom and page buttons, so they never hide the writing
   insetTop() {   // room for the floating colour panel
+    if (this.dock) return 10;
     const narrow = this.stage && this.stage.clientWidth < 720;
     if (!narrow) return 58;
     return this.elOpts && !this.elOpts.hidden ? Math.min(110, this.elOpts.offsetHeight + 14) : 10;
   }
 
-  fitScale() { const { w, h } = this.stageSize(), pg = this.page; if (!pg) return 1; const pad = w < 600 ? 8 : 20; return Math.max(MIN_S, Math.min((w - pad * 2) / 1000, (h - pad * 2 - this.insetTop() - this.insetBottom()) / pg.h)); }
+  fitScale() { const { w, h } = this.stageSize(), pg = this.page; if (!pg) return 1; const pad = w < 600 ? 8 : 20; return Math.max(MIN_S, Math.min((w - this.insetLeft() - pad * 2) / 1000, (h - pad * 2 - this.insetTop() - this.insetBottom()) / pg.h)); }
 
   fitNow() {
     const pg = this.page; if (!pg) return;
-    const { w, h } = this.stageSize(), s = this.fitScale(), top = this.insetTop(), bot = this.insetBottom();
-    this.view = { s, tx: (w - 1000 * s) / 2, ty: Math.max(12, top + (h - top - bot - pg.h * s) / 2) };
+    const { w, h } = this.stageSize(), s = this.fitScale(), top = this.insetTop(), bot = this.insetBottom(), L = this.insetLeft();
+    this.view = { s, tx: L + (w - L - 1000 * s) / 2, ty: Math.max(12, top + (h - top - bot - pg.h * s) / 2) };
   }
   fit() { if (this.viewLocked) return; this.userMoved(); this.autoFit = true; this.fitNow(); this.applyView(); }
 
@@ -808,10 +843,10 @@ export class BoardView {
   // Zoomed in, it can only move until its edges reach the edges of the screen.
   clampView() {
     const pg = this.page; if (!pg) return;
-    const { w, h } = this.stageSize(), v = this.view, top = this.insetTop(), bot = this.insetBottom(), pad = 12, fit = this.fitScale();
+    const { w, h } = this.stageSize(), v = this.view, top = this.insetTop(), bot = this.insetBottom(), pad = 12, fit = this.fitScale(), L = this.insetLeft();
     v.s = clamp(v.s, fit, Math.max(fit, MAX_S));
     const pw = 1000 * v.s, ph = pg.h * v.s, availH = h - top - bot;
-    v.tx = pw <= w - 2 * pad + 1 ? (w - pw) / 2 : clamp(v.tx, w - pw - pad, pad);
+    v.tx = pw <= w - L - 2 * pad + 1 ? L + (w - L - pw) / 2 : clamp(v.tx, w - pw - pad, L + pad);
     v.ty = ph <= availH - pad + 1 ? top + (availH - ph) / 2 : clamp(v.ty, h - bot - ph, top);
     this.zoomPct = Math.round(v.s / fit * 100);
     if (this.el) for (const e of this.el.querySelectorAll('.zoom-pct')) e.textContent = this.zoomPct + '%';
@@ -1126,16 +1161,16 @@ export class BoardView {
     const pg = this.store.pages.find(p => p.id === v.page), { w, h } = this.stageSize(), top = this.insetTop(), bot = this.insetBottom(), ah = Math.max(60, h - top - bot);
     // show exactly the part of the page the teacher is looking at; a screen of another shape shows all of it, as large as fits
     const iw = Math.max(50, v.vw), ih = Math.max(50, v.vh);
-    const s = clamp(Math.min(w / iw, ah / ih), MIN_S, MAX_S);
-    this.view = { s, tx: w / 2 - v.cx * s, ty: top + ah / 2 - v.cy * s };
+    const L = this.insetLeft(), s = clamp(Math.min((w - L) / iw, ah / ih), MIN_S, MAX_S);
+    this.view = { s, tx: L + (w - L) / 2 - v.cx * s, ty: top + ah / 2 - v.cy * s };
     this.autoFit = false; this.applyView(true);
   }
 
   // what the teacher sees right now: the page, the middle of the area in view, and how much of the page is in view (the part under the buttons is not counted)
   currentViewPayload() {
-    const { w, h } = this.stageSize(), v = this.view, top = this.insetTop(), bot = this.insetBottom(), ah = Math.max(60, h - top - bot);
+    const { w, h } = this.stageSize(), v = this.view, top = this.insetTop(), bot = this.insetBottom(), ah = Math.max(60, h - top - bot), L = this.insetLeft();
     this.vt = Math.max(Date.now(), (this.vt || 0) + 1);
-    return { page: this.pageId, cx: (w / 2 - v.tx) / v.s, cy: (top + ah / 2 - v.ty) / v.s, vw: w / v.s, vh: ah / v.s, t: this.vt };
+    return { page: this.pageId, cx: (L + (w - L) / 2 - v.tx) / v.s, cy: (top + ah / 2 - v.ty) / v.s, vw: (w - L) / v.s, vh: ah / v.s, t: this.vt };
   }
 
   broadcastView(now = false) {

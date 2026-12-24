@@ -14,6 +14,8 @@ const P = {
   laser: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.5 2.5M16.5 16.5L19 19M19 5l-2.5 2.5M7.5 16.5L5 19"/>',
   undo: '<path d="M9 4L4 9l5 5"/><path d="M4 9h10a6 6 0 010 12h-4"/>',
   redo: '<path d="M15 4l5 5-5 5"/><path d="M20 9H10a6 6 0 000 12h4"/>',
+  more: '<path d="M4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z"/>',
+  down: '<path d="M5 9l7 7 7-7"/>',
   plus: '<path d="M12 4v16M4 12h16"/>',
   minus: '<path d="M4 12h16"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',

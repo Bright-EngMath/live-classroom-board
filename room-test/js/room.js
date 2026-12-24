@@ -10,9 +10,11 @@ import { h, uuid, toast, copyText, modal, asset } from './util.js';
 import { iconEl } from './icons.js';
 import { CONFIG } from '../config.js';
 import { CameraFilter, loadLook, saveLook } from './filter.js';
-import { BACKGROUNDS, paintBackground, coverDraw } from './backgrounds-art.js';
+import { BACKGROUNDS, paintBackground, coverDraw } from './bg.js';
+import { LIPS } from './makeup.js';
 const bgUrl = id => new URL(`../img/bg/${id}.jpg`, import.meta.url).href;
 import { shareDialog } from './sharing.js';
+import { ShareInk } from './overlay.js';
 import { libraryPicker, itemCard, itemFrame, cleanShared, cleanState } from './libpick.js';
 
 export const MAX_STUDENTS = 2;
@@ -83,6 +85,7 @@ class Peer {
     };
     pc.oniceconnectionstatechange = () => { if (live() && pc.iceConnectionState === 'failed') this.restart(); if (live()) this.changed(); };
     pc.onconnectionstatechange = () => { if (live()) this.changed(); };
+    if (this.room.store.linkFiles) this.room.store.linkFiles(this.id, pc);        // (the classroom app sends its pictures this way)
     for (const t of this.room.sendTracks()) this.setTrack(t);
     this.syncShare();
     this.room.showStream(this);
@@ -158,8 +161,8 @@ class Peer {
 // ---------------------------------------------------------------- the room
 export class Room {
   // keyButton: the teacher's "Answer key" buttons are made by the board and only placed here
-  constructor({ store, isTeacher, keyButton = null, onChange = () => {}, onLayout = () => {}, onPicture = () => {}, onPdf = () => {} }) {
-    Object.assign(this, { store, isTeacher, keyButton, onChange, onLayout, onPicture, onPdf });
+  constructor({ store, isTeacher, keyButton = null, onChange = () => {}, onLayout = () => {}, onPicture = () => {}, onPdf = () => {}, onEnd = null }) {
+    Object.assign(this, { store, isTeacher, keyButton, onChange, onLayout, onPicture, onPdf, onEnd });        // onEnd: only in the classroom app, where ending the room ends the whole class
     this.me = isTeacher ? 'teacher' : store.participantId;
     this.cid = uuid().slice(0, 8);
     this.open = false; this.info = null;           // info: the teacher's latest list { sid, at, seats: [{ id, cid, name, mic, cam }] }
@@ -167,15 +170,15 @@ export class Room {
     this.peers = new Map(); this.tiles = new Map(); this.early = []; this.out = new Set(); this.heard = new Map(); this.timers = new Set();
     // the filter is the teacher's, a background is for everybody: outTrack is the finished picture that is shown and sent while one of them is on
     this.look = isTeacher ? loadLook() : { on: false }; this.outTrack = null; this.viewStream = null; this.lookQ = Promise.resolve();
-    this.bg = keep.get('bem-room-bg', ''); this.ownBg = keep.get('bem-room-bg-own', ''); if (this.bg === 'own' ? !this.ownBg : !BACKGROUNDS.some(x => x.id === this.bg)) this.bg = '';
-    this.filter = new CameraFilter({ onFail: what => this.filterFailed(what) });
-    this.panelOpen = false; this.lookPanel = isTeacher ? this.makeLookPanel() : null; this.panel = this.makePanel();
+    this.bg = this.bgOn ? keep.get('bem-room-bg', '') : ''; this.ownBg = keep.get('bem-room-bg-own', ''); if (this.bg === 'own' ? !this.ownBg : !BACKGROUNDS.some(x => x.id === this.bg)) this.bg = '';
+    this.filter = new CameraFilter({ onFail: what => this.filterFailed(what), onMakeup: st => this.makeupState(st) }); this.makeup = '';
+    this.panelOpen = false; this.ownRaw = false; this.lookPanel = isTeacher ? this.makeLookPanel() : null; this.panel = this.makePanel();
     this.share = null; this.shareOut = window.RTCPeerConnection && window.MediaStream ? new MediaStream() : { id: '' }; this.points = null; this.said = []; this.seen = new Set(); this.unread = 0; this.waiting = false; this.skipped = false;
-    this.chatOpen = !(window.innerWidth < 720); this.pick = null; this.pickBox = h('div', { class: 'rm-pick', hidden: true }); this.chat = this.makeChat(); this.screen = this.makeScreen(); this.sizes = keep.get('bem-room-sizes', {}); this.bigs = new Map();
+    this.chatOpen = !(window.innerWidth < 720); this.pick = null; this.pickBox = h('div', { class: 'rm-pick', hidden: true }); this.chat = this.makeChat(); this.screen = this.makeScreen(); this.ink = new ShareInk(this); this.sizes = keep.get('bem-room-sizes', {}); this.bigs = new Map();
     this.bar = h('div', { class: 'rm-bar' + (isTeacher ? ' teacher' : ''), hidden: true, 'aria-label': 'Teaching room' });
     this.tileBox = h('div', { class: 'rm-tiles' }); this.ctrl = h('div', { class: 'rm-ctrl' }); this.grip = this.makeGrip();
     this.strip = h('section', { class: 'rm-strip', hidden: true, 'aria-label': 'Cameras' }, this.grip, h('div', { class: 'rm-in' }, this.tileBox, this.ctrl, this.pickBox, this.panel, this.chat));
-    this.unsubs = [store.on('rtc', m => this.onRtc(m)), store.on('room', m => this.onRoom(m)), store.on('board', () => this.checkLink()), store.on('participants', () => this.checkPeople())];
+    this.unsubs = [store.on('rtc', m => this.onRtc(m)), store.on('room', m => this.onRoom(m)), store.on('board', () => { this.checkLink(); this.ink.draw(); }), store.on('participants', () => this.checkPeople())];
     this.lastTick = Date.now(); this.iv = setInterval(() => this.tick(), BEAT);
     this.onVis = () => { if (document.visibilityState !== 'visible') return; this.heardTeacher = Date.now(); this.lastTick = Date.now(); this.wakeUp(); if (this.chatOpen) this.readChat(); };
     this.onHide = () => { if (this.in || this.waiting) this.leave({ quiet: this.isTeacher }); };
@@ -183,10 +186,11 @@ export class Room {
     this.draw();
   }
 
+  get bgOn() { return CONFIG.BACKGROUNDS === true; }        // (backgrounds are switched off for now; the filter works without them)
   destroy() {
     if (this.dead) return;
     if (this.isTeacher && this.in) this.end(); else this.leave();
-    this.dead = true; clearInterval(this.iv); for (const t of this.timers) clearTimeout(t);
+    this.dead = true; this.ink.destroy(); clearInterval(this.iv); for (const t of this.timers) clearTimeout(t);
     this.unsubs.forEach(u => u()); document.removeEventListener('visibilitychange', this.onVis); removeEventListener('pagehide', this.onHide); window.removeEventListener('message', this.onMsg);
   }
 
@@ -265,6 +269,7 @@ export class Room {
   // ---- messages
   onRoom(m) {
     if (!m || typeof m !== 'object') return;
+    if (m.ink) { if (!this.isTeacher && this.in && this.info && m.sid === this.info.sid) this.ink.take('teacher', m.ink); return; }        // (her writing on what is shared)
     if (this.isTeacher) {     // the teacher opened the room on another device: the newest one goes on
       if (m.open && this.in && m.sid !== this.info.sid && m.at > this.info.at) { this.shut(); this.say('The room is now open on your other device.'); }
       return;
@@ -324,7 +329,18 @@ export class Room {
       this.hi();
     }
     for (const p of this.peers.values()) p.watch();
+    this.checkOwn();
     if (this.in) this.drawTiles();
+  }
+  // the teacher must never look at a black tile of herself: a filtered picture that does not start here is replaced by the plain one
+  checkOwn() {
+    const t = this.tiles.get(this.me), v = t && t.video; if (!v || !this.in || !this.cam || !this.hasCam || document.visibilityState !== 'visible' || Date.now() - (this.ownAt || 0) < 3000) return;
+    const blank = !v.videoWidth || v.paused, track = this.stream && this.stream.getVideoTracks()[0];
+    if (blank && this.viewStream && !this.ownRaw) { this.ownRaw = true; this.drawTiles(); return; }
+    // the plain camera shows nothing: an iPad that did not start it, or another app holding the camera
+    const stuck = blank || !!(track && track.muted);
+    if (stuck) this.play(v);
+    this.ownStuck = stuck ? (this.ownStuck || 0) + 1 : 0;
   }
   later(fn, ms) { const t = setTimeout(() => { this.timers.delete(t); fn(); }, ms); this.timers.add(t); }
 
@@ -343,13 +359,13 @@ export class Room {
   }
   stopMedia() { this.filter.stop(); this.outTrack = this.viewStream = null; const s = this.stream; this.stream = null; if (s) for (const t of s.getTracks()) { t.onended = null; t.stop(); } this.mic = this.cam = true; this.lost = false; }
   // iPads and phones take the camera away when the page goes to the background: take it back and give it to the links that are already up
-  async wakeUp() {
+  async wakeUp(force) {
     if (!this.in || this.waking || document.visibilityState !== 'visible') return;
     for (const v of this.tileBox.querySelectorAll('video')) this.play(v);
-    if (this.filter.video) this.play(this.filter.video);
+    this.filter.wake();
     if (!this.isTeacher && this.shareVideo) this.playShare();
-    if (!this.stream.getTracks().some(t => t.readyState === 'ended')) return;
-    this.waking = true;
+    if (!force && !this.stream.getTracks().some(t => t.readyState === 'ended')) return;
+    this.waking = true; this.ownStuck = 0;
     try {
       const old = this.stream, s = await openMedia();
       if (!this.in || this.stream !== old) { s.getTracks().forEach(t => t.stop()); return; }
@@ -364,49 +380,59 @@ export class Room {
     if (!this.in) return;
     this[kind] = !this[kind];
     for (const t of kind === 'mic' ? this.stream.getAudioTracks() : this.stream.getVideoTracks()) t.enabled = this[kind];
-    if (kind === 'cam' && this.outTrack) this.outTrack.enabled = this.cam;
+    if (kind === 'cam') { if (this.outTrack) this.outTrack.enabled = this.cam; else if (this.cam && this.wantFilter) this.applyFilter(); }
     this.tell(); this.drawCtrl(); this.drawTiles();
   }
   tell() { if (this.isTeacher) { Object.assign(this.info.seats[0], { mic: this.mic, cam: this.cam }); this.beat(); } else this.hi(); }
 
   // ---- the camera filter
   sendTracks() { const s = this.stream; return !s ? [] : this.outTrack ? [...s.getAudioTracks(), this.outTrack] : s.getTracks(); }
+  get wantFilter() { return this.look.on || !!this.look.makeup || !!this.bg; }
   // one change at a time, so quick taps cannot cross each other
   applyFilter() { return this.lookQ = this.lookQ.then(() => this.swapPicture()).catch(e => console.warn('filter', e)); }
   async swapPicture() {
     const stream = this.stream, raw = stream && stream.getVideoTracks()[0];
     let out = null, bg = null;
-    if (raw && raw.readyState !== 'ended' && (this.look.on || this.bg)) {
+    if (raw && raw.readyState !== 'ended' && raw.enabled && this.wantFilter) {
       if (this.bg) { try { bg = await this.bgPicture(); } catch (e) { this.noBackground('That background could not be opened.'); } }
-      if (this.filter.out && this.filter.track === raw && (this.look.on || bg)) {      // already running: only the look or the background changes, the others keep the same track
+      if (this.filter.out && this.filter.track === raw && (this.look.on || this.look.makeup || bg)) {      // already running: only the look or the background changes, the others keep the same track
         try { if (this.filter.bg !== bg) await this.filter.setBackground(bg); this.filter.set(this.look); this.drawCtrl(); return; }
         catch (e) { if (!e.bg) throw e; console.warn('filter', e.message); bg = null; this.noBackground('Backgrounds do not work on this device. Your normal camera is being used.'); }
       }
-      for (let i = 0; i < 2 && !out && this.stream === stream && (this.look.on || bg); i++) {
+      for (let i = 0; i < 2 && !out && this.stream === stream && (this.look.on || this.look.makeup || bg); i++) {
         try { out = await this.filter.start(raw, this.look, bg); }
         catch (e) {
           console.warn('filter', e && e.message); if (this.stream !== stream) break;
           if (bg) { bg = null; this.noBackground('Backgrounds do not work on this device. Your normal camera is being used.'); }
-          else { this.look.on = false; this.say('The filter does not work on this device. Your normal camera is being used.'); }
+          else { this.filterOff(); this.say('The filter does not work on this device. Your normal camera is being used.'); }
         }
       }
     }
     if (!out) this.filter.stop();
     if (this.stream !== stream || !raw) { this.filter.stop(); this.outTrack = this.viewStream = null; return; }
     if (out) out.enabled = this.cam;
-    this.outTrack = out; this.viewStream = out ? new MediaStream([out]) : null;
+    this.outTrack = out; this.viewStream = out ? new MediaStream([out]) : null; this.ownRaw = false; this.ownAt = Date.now();
     for (const p of this.peers.values()) await p.setTrack(out || raw);
     if (this.in) { this.drawCtrl(); this.drawTiles(); }
   }
   setFilter(on) { this.look.on = on; saveLook(this.look); this.drawCtrl(); return this.applyFilter(); }
+  filterOff() { this.look.on = this.look.makeup = false; this.makeup = ''; saveLook(this.look); }
+  setMakeup(on) { this.look.makeup = on; if (!on) this.makeup = ''; saveLook(this.look); this.drawCtrl(); this.drawPanel(); return this.applyFilter(); }
+  makeupState(st) {
+    if (st === 'failed') { this.look.makeup = false; this.makeup = ''; saveLook(this.look); this.say('Makeup does not work on this device. The rest of the camera goes on as before.'); this.applyFilter(); }
+    else this.makeup = st;
+    this.drawPanel();
+  }
   filterFailed(what) {
+    if (what === 'dark') { this.filterOff(); if (this.bg) this.noBackground(''); this.say('The filter gave a black picture on this device, so your normal camera is being used.'); this.filter.stop(); return this.applyFilter(); }
+    if (what === 'lost') { const now = Date.now(), soon = now - (this.lostAt || 0) < 60000; this.lostAt = now; if (!soon) { this.filter.stop(); return this.applyFilter(); } }        // (once a minute it may simply start again)
     if (what === 'bg') { this.noBackground('The background stopped. Your normal camera is being used.'); return this.applyFilter(); }
-    this.look.on = false; if (this.bg) this.noBackground('The background stopped. Your normal camera is being used.'); else this.say('The filter stopped. Your normal camera is being used.');
+    this.filterOff(); if (this.bg) this.noBackground('The background stopped. Your normal camera is being used.'); else this.say('The filter stopped. Your normal camera is being used.');
     this.filter.stop(); this.applyFilter();
   }
 
   // ---- the background
-  noBackground(text) { this.bg = ''; keep.set('bem-room-bg', ''); this.say(text); }
+  noBackground(text) { this.bg = ''; keep.set('bem-room-bg', ''); if (text) this.say(text); }
   bgPicture() {
     if (this.bg !== 'own') return this.builtIn(this.bg);
     if (this.ownPic && this.ownPic.from === this.ownBg) return this.ownPic;
@@ -441,12 +467,17 @@ export class Room {
     const file = h('input', { type: 'file', class: 'rm-file', accept: 'image/*', tabindex: '-1', 'aria-hidden': 'true' });
     file.addEventListener('change', () => { const f = file.files && file.files[0]; file.value = ''; if (f) this.addOwnBackground(f); });
     this.bgFile = file; this.bgGrid = h('div', { class: 'rm-bgs', role: 'group', 'aria-label': 'Background' }); this.lookBox = h('div', { class: 'rm-lookbox' });
-    return h('div', { class: 'rm-panel', hidden: true }, this.bgGrid, this.lookBox, this.lookPanel, file);
+    // the picture stays at the top, whatever is being changed below it
+    this.prevBox = h('div', { class: 'rm-prev' }); this.makeBox = this.isTeacher ? h('div', { class: 'rm-makeup' }) : null;
+    return h('div', { class: 'rm-panel', hidden: true, role: 'group', 'aria-label': 'Camera look' }, h('header', null, h('b', null, 'Camera look'), h('button', { class: 'btn sm', onclick: () => { this.panelOpen = false; this.drawCtrl(); } }, 'Done')),
+      this.prevBox, h('div', { class: 'rm-pbody' }, this.bgGrid, this.lookBox, this.lookPanel, this.makeBox, file));
   }
   drawPanel() {
-    const open = this.panelOpen && this.hasCam; this.panel.hidden = !open;
+    const open = this.in && this.panelOpen && this.hasCam && (this.isTeacher || this.bgOn); this.panel.hidden = !open; this.drawPreview(open);
     if (this.lookPanel) this.lookPanel.hidden = !(this.look.on && this.hasCam);
-    if (!open) return;
+    if (!open) return; this.bgGrid.hidden = !this.bgOn; this.drawMakeup();
+    if (this.isTeacher) this.lookBox.replaceChildren(h('button', { class: 'rm-wide' + (this.look.on ? ' lit' : ''), 'aria-pressed': String(this.look.on), onclick: () => this.setFilter(!this.look.on) }, iconEl('filter', 20), this.look.on ? 'Filter on' : 'Filter off'));
+    if (!this.bgOn) return;
     const thumb = (id, name) => h('button', { class: 'rm-bg', 'data-bg': id, disabled: !!this.bgBusy, onclick: () => this.setBackground(id) }, id ? h('img', { src: bgUrl(id), alt: '' }) : h('i', null, iconEl('close', 24)), h('span', null, name));
     if (!this.bgGrid.children.length || this.bgGrid.own !== this.ownBg) {
       this.bgGrid.own = this.ownBg;
@@ -454,7 +485,22 @@ export class Room {
       this.bgGrid.replaceChildren(...[thumb('', 'None'), ...BACKGROUNDS.map(b => thumb(b.id, b.name)), own, h('button', { class: 'rm-bg add', onclick: () => this.bgFile.click() }, h('i', null, iconEl('plus', 24)), h('span', null, 'Add your own'))].filter(Boolean));
     }
     for (const b of this.bgGrid.children) { b.disabled = !!this.bgBusy; if (b.dataset.bg !== undefined) { b.setAttribute('aria-pressed', String(b.dataset.bg === this.bg)); b.classList.toggle('busy', !!this.bgBusy && b.dataset.bg === this.bg); } }
-    if (this.isTeacher) this.lookBox.replaceChildren(h('button', { class: 'rm-wide' + (this.look.on ? ' lit' : ''), 'aria-pressed': String(this.look.on), onclick: () => this.setFilter(!this.look.on) }, iconEl('filter', 20), this.look.on ? 'Filter on' : 'Filter off'));
+  }
+  drawPreview(open) {
+    if (!open) { if (this.prev) { this.prev.srcObject = null; this.prev.remove(); this.prev = null; } return; }
+    if (!this.prev) { const v = this.prev = h('video', { class: 'own', autoplay: true, playsinline: true, 'webkit-playsinline': true, muted: true, 'aria-label': 'Your picture' }); v.muted = v.autoplay = v.playsInline = true; this.prevBox.replaceChildren(v); }
+    const pic = this.myPicture(); if (this.prev.srcObject !== pic) { this.prev.srcObject = pic; this.play(this.prev); }
+  }
+  myPicture() { return (!this.ownRaw && this.viewStream) || this.stream; }
+  drawMakeup() {
+    const box = this.makeBox, k = this.look; if (!box) return;
+    const key = [k.makeup, k.lip, this.makeup].join(); if (key === this.makeKey) return; this.makeKey = key;
+    const note = { loading: 'Getting makeup ready…', noface: 'Looking for your face…' }[this.makeup];
+    const slide = (f, label) => { const i = h('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': label }); i.value = k[f]; i.addEventListener('input', () => { k[f] = Number(i.value); this.filter.set(k); saveLook(k); }); return h('label', null, h('span', null, label), i); };
+    box.replaceChildren(...[h('button', { class: 'rm-wide' + (k.makeup ? ' lit' : ''), 'aria-pressed': String(!!k.makeup), onclick: () => this.setMakeup(!k.makeup) }, iconEl('filter', 20), k.makeup ? 'Makeup on' : 'Makeup off'),
+      k.makeup && note ? h('p', { class: 'rm-mnote', role: 'status' }, note) : null,
+      k.makeup ? h('div', { class: 'rm-lips', role: 'group', 'aria-label': 'Lip colour' }, LIPS.map(([id, name, hex]) => h('button', { 'aria-pressed': String(k.lip === id), onclick: () => { k.lip = id; this.filter.set(k); saveLook(k); this.drawMakeup(); } }, h('i', { style: { background: hex } }), name))) : null,
+      k.makeup ? slide('lipPower', 'Lip colour') : null, k.makeup ? slide('blush', 'Blush') : null].filter(Boolean));
   }
   makeLookPanel() {
     const row = (key, label, min, max) => {
@@ -474,7 +520,7 @@ export class Room {
     if (this.msg) kids.push(h('div', { class: 'rm-msg', role: 'status' }, h('span', null, this.msg.text),
       h('div', { class: 'rm-msg-acts' }, this.msg.camera ? h('button', { class: 'btn sm', onclick: async () => toast(await copyText(location.href) ? 'Link copied.' : 'Copy the address at the top of the page.') }, iconEl('copy', 18), 'Copy link') : null,
         h('button', { class: 'btn sm', onclick: () => { this.msg = null; this.draw(); } }, 'OK'))));
-    if (this.isTeacher && !this.in) kids.push(h('div', { class: 'rm-acts' }, b(this.busy ? 'Starting…' : 'Enter classroom', 'cam', () => this.start(), 'primary'), this.keyButton ? this.keyButton() : null));
+    if (this.isTeacher && !this.in) kids.push(h('div', { class: 'rm-acts' }, b(this.busy ? 'Starting…' : 'Enter classroom', 'cam', () => this.start(), 'primary')));
     const lobby = !this.isTeacher && !this.in && !this.skipped;
     if (!this.isTeacher && !this.in) kids.push(h('div', { class: 'rm-join' },
       lobby ? h('img', { class: 'rm-logo', src: asset('img/logo.png'), alt: 'Bright EngMath' }) : null,
@@ -485,30 +531,30 @@ export class Room {
     this.bar.classList.toggle('lobby', lobby);
     this.bar.replaceChildren(...kids); this.bar.hidden = !kids.length; this.bar.classList.toggle('has-msg', !!this.msg);
     this.strip.hidden = !this.in;
-    if (this.in) { this.drawCtrl(); this.drawTiles(); } else { this.ctrl.replaceChildren(); this.ctrlKey = this.leaveBtn = null; this.panel.hidden = true; if (this.lookPanel) this.lookPanel.hidden = true; }
+    if (this.in) { this.drawCtrl(); this.drawTiles(); } else { this.ctrl.replaceChildren(); this.ctrlKey = this.leaveBtn = null; this.panel.hidden = true; this.drawPreview(false); if (this.lookPanel) this.lookPanel.hidden = true; }
     this.setWidth(); this.onChange();
   }
   drawCtrl() {
     if (!this.in || this.dead) return;
     // only when something changed: a button that is swapped under a finger never gets its tap
-    const up = !!(this.mySeat() || {}).hand, key = [this.hasMic, this.mic, this.hasCam, this.cam, this.bgBusy, this.panelOpen, this.chatOpen, this.unread, this.bg, this.ownBg.length, this.look.on, up, !!this.share].join();
+    const up = !!(this.mySeat() || {}).hand, key = [this.hasMic, this.mic, this.hasCam, this.cam, this.bgBusy, this.panelOpen, this.chatOpen, this.unread, this.bg, this.ownBg.length, this.look.on, up, !!this.share, this.bgOn].join();
     if (key === this.ctrlKey) return; this.ctrlKey = key;
     const b = (label, ic, on, fn, cls = '') => h('button', { class: 'rm-b ' + cls, 'aria-pressed': on === null ? null : String(on), onclick: fn }, iconEl(ic, 22), h('span', null, label));
     const mic = b(this.hasMic ? (this.mic ? 'Mic on' : 'Mic off') : 'No mic', this.mic ? 'mic' : 'micoff', this.mic, () => this.toggle('mic'), this.mic ? '' : 'off'); mic.disabled = !this.hasMic;
     const cam = b(this.hasCam ? (this.cam ? 'Camera on' : 'Camera off') : 'No camera', this.cam ? 'cam' : 'camoff', this.cam, () => this.toggle('cam'), this.cam ? '' : 'off'); cam.disabled = !this.hasCam;
-    const bg = this.hasCam ? b(this.bgBusy ? 'Loading…' : 'Background', 'bg', this.panelOpen, () => { this.panelOpen = !this.panelOpen; this.drawCtrl(); }, this.panelOpen ? 'lit' : '') : null;
+    const bg = this.hasCam && (this.isTeacher || this.bgOn) ? b(this.bgBusy ? 'Loading…' : this.bgOn ? 'Background' : 'Filter', this.bgOn ? 'bg' : 'filter', this.panelOpen, () => { this.panelOpen = !this.panelOpen; this.drawCtrl(); }, this.panelOpen ? 'lit' : '') : null;
     const chat = b('Chat', 'chat', this.chatOpen, () => this.openChat(!this.chatOpen), this.chatOpen ? 'lit' : ''); if (this.unread) chat.append(h('em', { class: 'rm-unread', 'aria-label': `${this.unread} new` }, this.unread > 9 ? '9+' : String(this.unread)));
     const extra = this.isTeacher ? b(this.share ? 'Sharing' : 'Share', 'screen', !!this.share, () => this.openShare(), this.share ? 'lit' : '') : b(up ? 'Hand up' : 'Raise hand', 'hand', up, () => this.raise(!up), up ? 'lit' : '');
     this.chat.hidden = !this.chatOpen; this.drawPanel();
-    if (this.isTeacher && !this.leaveBtn) this.leaveBtn = this.endButton('rm-b end');
-    this.ctrl.replaceChildren(...[mic, cam, bg, chat, extra, this.isTeacher && this.keyButton ? this.keyButton('rm-b rm-key') : null, this.isTeacher ? this.leaveBtn : b('Leave', 'close', null, () => this.leave(), 'end')].filter(Boolean));
+    if (this.isTeacher && !this.leaveBtn) this.leaveBtn = this.endButton('rm-b end', this.onEnd ? 'End class' : 'Leave');
+    this.ctrl.replaceChildren(...[mic, cam, bg, chat, extra, this.isTeacher ? this.leaveBtn : b('Leave', 'close', null, () => this.leave(), 'end')].filter(Boolean));
   }
   // two taps end the room, so a stray touch does not
-  endButton(cls) {
-    const lbl = h('span', null, 'Leave'); let t = 0;
+  endButton(cls, word = 'Leave') {
+    const lbl = h('span', null, word); let t = 0;
     const btn = h('button', { class: cls, title: 'End the class for everyone', onclick: () => {
-      const calm = () => { clearTimeout(t); t = 0; lbl.textContent = 'Leave'; btn.classList.remove('sure'); };
-      if (t) { calm(); this.end({ ask: true }); return; }
+      const calm = () => { clearTimeout(t); t = 0; lbl.textContent = word; btn.classList.remove('sure'); };
+      if (t) { calm(); this.end({ ask: true }); if (this.onEnd) this.onEnd(); return; }
       lbl.textContent = 'Tap to end'; btn.classList.add('sure'); t = setTimeout(calm, 4000);
     } }, iconEl('close', 22), lbl);
     return btn;
@@ -518,6 +564,7 @@ export class Room {
     if (!t) {
       const video = h('video', { class: own ? 'own' : '', autoplay: true, playsinline: true, 'webkit-playsinline': true, 'data-id': id }); video.autoplay = true; video.playsInline = true;
       if (own) { video.muted = true; video.setAttribute('muted', ''); }
+      video.addEventListener('loadedmetadata', () => this.play(video));
       const note = h('div', { class: 'rm-note', hidden: true }), name = h('span', { class: 'rm-name' }), mic = h('span', { class: 'rm-mic', title: 'Microphone off', hidden: true }, iconEl('micoff', 16));
       const hand = this.isTeacher && !own ? h('button', { class: 'rm-hand', title: 'Lower the hand', hidden: true, onclick: () => this.lower(id) }, iconEl('hand', 18), 'Hand up') : h('span', { class: 'rm-hand', hidden: true }, iconEl('hand', 18), 'Hand up');
       const size = h('button', { class: 'rm-size', onclick: e => { e.stopPropagation(); this.resize(id); } });
@@ -535,10 +582,14 @@ export class Room {
     if (!this.in || this.dead) return;
     const seats = (this.info && this.info.seats) || [], order = [];
     const own = this.tile(this.me, true); own.name.textContent = 'You';
-    const mine = this.viewStream || this.stream;
-    if (own.video.srcObject !== mine) { own.video.srcObject = mine; this.play(own.video); }
+    const mine = this.myPicture();
+    if (own.video.srcObject !== mine) { own.video.srcObject = mine; this.play(own.video); this.ownAt = Date.now(); }
+    if (this.prev) this.drawPreview(true);
     const camLost = this.lost || (this.stream && this.stream.getVideoTracks().some(t => t.readyState === 'ended'));
-    this.note(own, camLost ? h('button', { class: 'rm-try', onclick: () => this.wakeUp() }, 'Turn camera back on') : !this.cam ? (this.hasCam ? 'Camera off' : 'No camera') : !this.isTeacher && !this.seated ? 'Joining…' : '');
+    const stuck = !camLost && this.cam && this.hasCam && this.ownStuck >= 2, joining = !camLost && !stuck && this.cam && !this.isTeacher && !this.seated;
+    own.note.classList.toggle('small', joining);          // (her own picture stays in view while the seat is being given)
+    this.note(own, camLost ? h('button', { class: 'rm-try', onclick: () => this.wakeUp() }, 'Turn camera back on') : !this.cam ? (this.hasCam ? 'Camera off' : 'No camera')
+      : stuck ? [h('span', null, 'No picture. Close other camera apps.'), h('button', { class: 'rm-try', onclick: () => this.wakeUp(true) }, 'Show my camera')] : joining ? 'Joining…' : '');
     own.mic.hidden = this.mic; this.dress(own, this.me, seats.find(x => x.id === this.me) || {}, 'you'); order.push(own.el);
     for (const p of this.peers.values()) {
       const s = seats.find(x => x.id === p.id) || {}, t = this.tile(p.id, false);
@@ -552,7 +603,7 @@ export class Room {
     if (now.length !== order.length || now.some((e, i) => e !== order[i])) {       // (moving a playing video in the page can pause it: only touch what changed)
       for (const e of now) if (!order.includes(e)) e.remove();
       order.forEach((e, i) => { if (this.tileBox.children[i] !== e) this.tileBox.insertBefore(e, this.tileBox.children[i] || null); });
-      for (const v of this.tileBox.querySelectorAll('video')) if (v.paused) this.play(v);
+      for (const v of this.tileBox.querySelectorAll('video')) if (v.paused || !v.videoWidth) this.play(v);      // (again, now that it is on the page)
     }
   }
   // the raised hand, the size and the points on a tile
@@ -619,6 +670,8 @@ export class Room {
     const s = this.info && this.info.seats.find(q => q.id === m.from);
     if (!s || s.cid !== m.cid || m.from === 'teacher') return;                 // only people on the teacher's list; the teacher's own lines never come this way
     if (m.k === 'chat') return this.hear(m.from, m);
+    if (m.k === 'ink') return this.ink.take(m.from, m.ink);
+    if (m.k === 'inkask' && this.isTeacher) { if (m.sh === this.ink.id) this.ink.give(m.from); return; }
     if (m.k === 'hand' && this.isTeacher && s.hand !== !!m.up) { s.hand = !!m.up; this.beat(); this.drawTiles(); }
   }
   raise(up) { this.signal({ k: 'hand', up }); }
@@ -626,10 +679,12 @@ export class Room {
 
   // ---- points for attention (the teacher's copy stays on her device)
   loadPoints() {
+    if (this.store.memoryOnly) { this.points = this.store.points ||= { at: Date.now(), ended: false, list: {} }; return; }        // (the classroom app keeps nothing on the device)
     const all = keep.get('bem-room-points', {}), old = all[this.store.boardId];
     this.points = old && !old.ended && Date.now() - old.at < 4 * 3600e3 ? old : { at: Date.now(), ended: false, list: {} };      // a refresh in the middle of the class goes on with the same points
   }
   savePoints() {
+    if (this.store.memoryOnly) { this.store.keepSoon(); return; }
     const all = keep.get('bem-room-points', {}); this.points.at = Date.now(); all[this.store.boardId] = this.points;
     keep.set('bem-room-points', Object.fromEntries(Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 20)));
   }
@@ -654,10 +709,12 @@ export class Room {
     return h('section', { class: 'rm-screen', hidden: true, 'aria-label': 'Shared by the teacher' }, this.shareTop, this.shareBody);
   }
   openShare() { if (this.isTeacher && this.in) shareDialog({ onStart: s => this.startShare(s), onPicture: f => this.onPicture(f), onPdf: f => this.onPdf(f), onLibrary: () => this.openLibrary() }); }
-  shareInfo() { const s = this.share; if (s && s.kind === 'lib') return { id: s.id, kind: 'lib', item: s.item, st: s.st }; const has = k => s.stream.getTracks().some(t => t.kind === k); return s ? { id: s.id, sid: this.shareOut.id, kind: s.kind, v: has('video'), a: has('audio') } : null; }
+  shareInfo() { const s = this.share, has = k => s.stream.getTracks().some(t => t.kind === k); return !s ? null : { ...(s.kind === 'lib' ? { id: s.id, kind: 'lib', item: s.item, st: s.st } : { id: s.id, sid: this.shareOut.id, kind: s.kind, v: has('video'), a: has('audio') }), ink: this.ink.info() }; }
+  sendInk(x) { if (!this.in) return; if (this.isTeacher) this.store.sendRoom({ sid: this.info.sid, ink: x }); else this.signal({ k: 'ink', ink: x }); }
+  inkPage() { const l = this.lib; if (!l) return 0; const st = this.isTeacher ? this.share && this.share.st : (l.own && l.own.page !== null ? l.own : l.st); return (st && st.page) || 0; }
   startShare(s) {
     if (!this.isTeacher || !this.in) return s.stop();
-    this.stopShare({ quiet: true }); this.share = s; s.id = uuid().slice(0, 8);
+    this.stopShare({ quiet: true }); this.share = s; s.id = uuid().slice(0, 8); this.ink.on = s.kind === 'screen'; this.ink.free = false;        // (there is nothing to press on a shared screen, so writing is on; a video has its own buttons)
     const watch = () => { for (const t of s.stream.getTracks()) if (s.kind === 'screen') t.onended = () => { if (this.share === s && t.kind === 'video') this.stopShare(); }; };       // (she pressed the browser's own "Stop sharing")
     watch();
     // a video that starts again after its end gets new tracks: pass them on
@@ -676,19 +733,21 @@ export class Room {
   drawShare() {
     const info = !this.in ? null : this.isTeacher ? this.shareInfo() : this.info && this.info.share, key = info ? info.id + info.kind : '';
     if (key !== this.shareKey) {
-      this.shareKey = key; if (this.shareVideo) this.shareVideo.srcObject = null; this.shareVideo = null; this.lib = null; this.shareSig = ''; this.screen.hidden = !info;
+      this.shareKey = key; if (this.shareVideo) this.shareVideo.srcObject = null; this.shareVideo = null; this.lib = null; this.ink.close(); this.shareSig = ''; this.screen.hidden = !info;
       if (info && info.kind === 'lib') this.drawLib(info);
       else if (info) {
         const names = { screen: 'screen', video: 'video', sound: 'sound' }, what = names[info.kind] || 'screen';
-        this.shareTop.replaceChildren(h('b', null, this.isTeacher ? `You are sharing a ${what}` : `Your teacher is sharing a ${what}`), ...(this.isTeacher ? [h('button', { class: 'btn sm rm-unshare', onclick: () => this.stopShare() }, iconEl('close', 18), 'Stop sharing')] : []));
+        this.shareTop.replaceChildren(h('b', null, this.isTeacher ? `You are sharing a ${what}` : `Your teacher is sharing a ${what}`), this.ink.modes, ...(this.isTeacher ? [h('button', { class: 'btn sm rm-unshare', onclick: () => this.stopShare() }, iconEl('close', 18), 'Stop sharing')] : []));
         let el = this.isTeacher && this.share.el;
         if (!el) { el = this.shareVideo = h('video', { autoplay: true, playsinline: true, 'webkit-playsinline': true }); el.autoplay = true; el.playsInline = true; if (this.isTeacher) { el.muted = true; el.setAttribute('muted', ''); el.srcObject = this.share.stream; this.play(el); } }
         this.shareTap = h('button', { class: 'btn primary rm-tap', hidden: true, onclick: () => this.playShare() }, 'Tap to see and hear');
         this.shareBody.classList.toggle('sound', info.kind === 'sound');
         this.shareBody.replaceChildren(info.kind === 'sound' ? h('div', { class: 'rm-sound' }, iconEl('volume', 64), h('b', null, this.isTeacher ? 'Everyone can hear this' : 'Listen')) : '', el, this.shareTap);
+        if (info.kind !== 'sound') this.ink.open(info, this.shareBody, el);
       } else { this.shareTop.replaceChildren(); this.shareBody.replaceChildren(); }
       this.onChange(); this.onLayout();
     }
+    if (info && !this.isTeacher) this.ink.follow(info);
     if (this.lib && !this.isTeacher) this.followLib(info.st);
     if (info && !this.isTeacher && this.shareVideo) {
       const t = this.peers.get('teacher'), st = t && t.others.get(info.sid), got = st ? st.getTracks().filter(x => x.kind === 'video' ? info.v : info.a) : [], sig = got.map(x => x.id).join();
@@ -710,26 +769,26 @@ export class Room {
     if (!this.isTeacher || !this.in) return;
     if (x.expires && x.expires <= this.store.serverNow()) return toast('This link is out of date. Pick the item again from the Media library.', 'bad');
     this.stopShare({ quiet: true });
-    this.share = { id: uuid().slice(0, 8), kind: 'lib', pick: x, item: cleanShared(x), st: null, stop() {} };      // (the teacher's own address stays here)
+    this.share = { id: uuid().slice(0, 8), kind: 'lib', pick: x, item: cleanShared(x), st: null, stop() {} }; this.ink.on = this.ink.free = false;      // (the teacher's own address stays here)
     this.beat(); this.drawShare(); this.drawCtrl(); this.drawPick();
   }
   drawLib(info) {
     const x = cleanShared(info.item), url = !x ? '' : this.isTeacher ? this.share.pick.teacherUrl : x.studentUrl, late = x && x.expires && x.expires <= this.store.serverNow();
     this.shareBody.classList.remove('sound');
-    this.shareTop.replaceChildren(h('b', null, `${this.isTeacher ? 'You are sharing' : 'Your teacher is sharing'}: ${x ? x.title : 'an item'}`));
+    this.shareTop.replaceChildren(h('b', null, `${this.isTeacher ? 'You are sharing' : 'Your teacher is sharing'}: ${x ? x.title : 'an item'}`), this.ink.modes);
     if (!url || late) { this.shareBody.replaceChildren(h('p', { class: 'rm-libno' }, late ? 'This link is out of date. Ask your teacher to share it again.' : 'This item cannot be opened here.')); return; }
     const frame = itemFrame(url, x.title), lib = this.lib = { frame, origin: new URL(url).origin, media: x.kind === 'video' || x.kind === 'audio', sent: {}, own: null, ready: false };
     if (this.isTeacher) this.shareTop.append(h('button', { class: 'btn sm rm-unshare', onclick: () => this.stopShare() }, iconEl('close', 18), 'Stop sharing'));
     else { lib.tap = h('button', { class: 'btn sm rm-libtap', hidden: true, onclick: () => { lib.sent.playing = undefined; this.followLib(); } }, iconEl('volume', 18), 'Tap to start sound'); this.shareTop.append(lib.tap); }
     frame.addEventListener('load', () => { if (this.lib === lib && !this.isTeacher) { lib.ready = true; this.followLib(); } });
-    this.shareBody.replaceChildren(frame);
+    this.shareBody.replaceChildren(frame); if (x.kind !== 'audio') this.ink.open(info, this.shareBody, frame);
   }
   // the item says where it is: the teacher's goes out with "room open", a student's only shows whether it follows
   onFrame(e) {
     const lib = this.lib, d = e.data; if (!lib || !e.source || e.source !== lib.frame.contentWindow || e.origin !== lib.origin || !d || d.src !== 'bem-library' || d.v !== 1 || d.type !== 'state') return;
     const st = cleanState(d), now = Math.round(this.store.serverNow());
-    if (!this.isTeacher) { if (!lib.own) { lib.ready = true; lib.sent = {}; } lib.own = { ...st, at: now }; return this.followLib(); }
-    const s = this.share, was = s.st; s.st = { ...st, at: now };
+    if (!this.isTeacher) { if (!lib.own) { lib.ready = true; lib.sent = {}; } const p = this.inkPage(); lib.own = { ...st, at: now }; if (this.inkPage() !== p) this.ink.paint(); return this.followLib(); }
+    const s = this.share, was = s.st; s.st = { ...st, at: now }; this.ink.paint();
     if (was && was.playing === st.playing && was.page === st.page && (st.time === null || was.time !== null && Math.abs(st.time - this.libAt(was)) < 2)) return;
     if (!s.soon) { s.soon = true; this.later(() => { s.soon = false; if (this.share === s) this.beat(); }, 250); }        // (many quick changes go out as one)
   }
@@ -738,7 +797,7 @@ export class Room {
     const lib = this.lib; if (raw) { const c = cleanState(raw); lib.st = { ...c, at: Number.isFinite(raw.at) ? raw.at : this.store.serverNow() }; }
     const st = lib.st, sent = lib.sent, own = lib.own; if (!st || !lib.ready) return;
     const tell = (action, value) => { try { lib.frame.contentWindow.postMessage({ src: 'bem-room', v: 1, type: 'ctl', action, value }, lib.origin); } catch (e) { /* the frame is gone */ } };
-    if (st.page !== null && st.page !== sent.page) tell('page', sent.page = st.page);
+    if (st.page !== null && st.page !== sent.page) { tell('page', sent.page = st.page); this.ink.paint(); }
     if (!lib.media) return;
     const now = Date.now(), at = st.time === null ? null : this.libAt(st), stuck = st.playing && own && !own.playing;
     const seek = () => { sent.seekAt = now; sent.at = { time: at, playing: st.playing, at: this.store.serverNow() }; tell('seek', at); };

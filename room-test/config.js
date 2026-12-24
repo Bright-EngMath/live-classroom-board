@@ -11,5 +11,6 @@ export const CONFIG = {
   ICE_SERVERS: [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
   ],
+  BACKGROUNDS: false,       // pictures behind the person in the camera (switched off; the filter stays)
   TEACHER_NAME: 'Maya',   // shown to students: "Waiting for Teacher Maya to check your work"
 };
