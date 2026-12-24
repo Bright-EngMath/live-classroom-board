@@ -33,8 +33,8 @@ export async function shareMedia(file) {
   } catch (e) { drop(); throw e; }
 }
 
-// the "Share" window. onStart(share) begins it; onPicture and onPdf put a file on the board.
-export function shareDialog({ onStart, onPicture, onPdf }) {
+// the "Share" window. onStart(share) begins it; onPicture and onPdf put a file on the board; onLibrary opens the picker.
+export function shareDialog({ onStart, onPicture, onPdf, onLibrary }) {
   const run = async fn => { try { const s = await fn(); if (s) onStart(s); } catch (e) { toast(e.message || 'That could not be shared.', 'bad'); } };
   const file = h('input', { type: 'file', class: 'rm-file', accept: 'image/*,video/*,audio/*,application/pdf,.pdf', tabindex: '-1', 'aria-hidden': 'true' });
   file.addEventListener('change', () => {
@@ -49,7 +49,7 @@ export function shareDialog({ onStart, onPicture, onPdf }) {
   const m = modal({ title: 'Share', body: h('div', { class: 'rm-slist' },
     screen ? item('screen', 'Screen or tab', 'For a video with sound, pick a tab and tick the box for tab audio.', () => { m.close(); run(shareScreen); }) : null,
     item('file', 'My files', 'Pictures and PDFs go on the board. A video or sound plays for everyone.', () => file.click()),
-    item('library', 'Media library', screen ? 'Open the item there, then Share "Screen or tab" and tick tab audio.' : 'Opens in a new tab.', () => { window.open(LIBRARY, '_blank', 'noopener'); }),
+    item('library', 'Media library', 'Pick a game, video, sound or book. It opens for everyone, with its own sound.', () => { m.close(); onLibrary(); }),
     screen ? null : h('p', { class: 'hint' }, 'To share a screen or a tab, open the room on a computer.'), file) });
   return m;
 }

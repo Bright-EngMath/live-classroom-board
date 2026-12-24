@@ -1378,11 +1378,29 @@ input, textarea, select { font-size: max(16px, 1em); }
 .rm-write textarea:focus { outline: 2px solid var(--teal); outline-offset: -2px; }
 .rm-send { flex: none; width: 48px; border: 0; background: var(--orange); display: grid; place-items: center; padding: 0; }
 
+/* the media library: the picker window, the picked item, and the item over the page */
+.modal.lp { width: min(1100px, 100%); height: min(820px, calc(100vh - 32px)); height: min(820px, calc(100dvh - 32px)); box-shadow: none; }
+.modal.lp header h2 { flex: 1; min-width: 0; }
+.modal.lp .body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.modal.lp.full { position: fixed; inset: 0; width: 100%; height: 100%; max-height: none; }
+.lp-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+.lp-late { flex: none; display: grid; gap: 8px; padding: 14px 18px; background: var(--sun); font-size: 16px; } .lp-late[hidden] { display: none; } .lp-late b { font-size: 18px; } .lp-late p { margin: 0; line-height: 1.4; }
+.lp-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rm-pick { flex: none; } .rm-pick[hidden] { display: none; }
+.lp-card { display: flex; gap: 10px; padding: 8px; background: #fff; border: 1px solid #CDC7B8; }
+.lp-card img, .lp-card > i { flex: none; width: 64px; height: 64px; object-fit: contain; background: var(--soft); display: grid; place-items: center; }
+.lp-card > div { flex: 1; min-width: 0; display: grid; gap: 4px; align-content: start; }
+.lp-card b { font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lp-card small { font-size: 13px; color: var(--ink-2); } .lp-card .btn { min-height: 44px; padding: 0 10px; }
+.rm-libframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+.rm-libno { color: #fff; font-size: 18px; padding: 16px; text-align: center; }
+
 /* what the teacher shares: over the page only */
 .rm-screen { grid-area: stage; z-index: 25; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ink); }
 .rm-screen[hidden] { display: none; }
 .rm-stop { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 4px 6px 4px 12px; background: var(--sun); font-size: 15px; }
 .rm-stop .btn { min-height: 40px; background: var(--bad); border-color: var(--bad); color: #fff; }
+.rm-stop b { min-width: 0; overflow-wrap: anywhere; } .rm-stop .rm-libtap { background: #fff; border-color: var(--ink); color: var(--ink); } .rm-stop .btn[hidden] { display: none; }
 .rm-sbody { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .rm-sbody video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .rm-sbody.sound { gap: 20px; padding: 16px; } .rm-sbody.sound video { width: 1px; height: 1px; inset: auto; opacity: 0; } .rm-sbody audio { width: min(420px, 100%); }

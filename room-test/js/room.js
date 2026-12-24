@@ -13,6 +13,7 @@ import { CameraFilter, loadLook, saveLook } from './filter.js';
 import { BACKGROUNDS, paintBackground, coverDraw } from './backgrounds-art.js';
 const bgUrl = id => new URL(`../img/bg/${id}.jpg`, import.meta.url).href;
 import { shareDialog } from './sharing.js';
+import { libraryPicker, itemCard, itemFrame, cleanShared, cleanState } from './libpick.js';
 
 export const MAX_STUDENTS = 2;
 const BEAT = 3000;           // the teacher repeats "room open" this often, a student repeats "I am here"
@@ -91,7 +92,7 @@ class Peer {
   // what the teacher shares goes along as a second picture and a second sound
   syncShare() {
     if (this.pc.signalingState === 'closed') return;
-    const sh = this.room.share, want = {}; if (sh) for (const t of sh.stream.getTracks()) if (t.readyState !== 'ended') want[t.kind] = t;
+    const sh = this.room.share, want = {}; if (sh && sh.stream) for (const t of sh.stream.getTracks()) if (t.readyState !== 'ended') want[t.kind] = t;
     for (const kind of ['video', 'audio']) {
       const s = this.shareSnd[kind], t = want[kind];
       if (s && !t) { try { this.pc.removeTrack(s); } catch (e) { /* the link is gone already */ } delete this.shareSnd[kind]; }
@@ -170,15 +171,15 @@ export class Room {
     this.filter = new CameraFilter({ onFail: what => this.filterFailed(what) });
     this.panelOpen = false; this.lookPanel = isTeacher ? this.makeLookPanel() : null; this.panel = this.makePanel();
     this.share = null; this.shareOut = window.RTCPeerConnection && window.MediaStream ? new MediaStream() : { id: '' }; this.points = null; this.said = []; this.seen = new Set(); this.unread = 0; this.waiting = false; this.skipped = false;
-    this.chatOpen = !(window.innerWidth < 720); this.chat = this.makeChat(); this.screen = this.makeScreen(); this.sizes = keep.get('bem-room-sizes', {}); this.bigs = new Map();
+    this.chatOpen = !(window.innerWidth < 720); this.pick = null; this.pickBox = h('div', { class: 'rm-pick', hidden: true }); this.chat = this.makeChat(); this.screen = this.makeScreen(); this.sizes = keep.get('bem-room-sizes', {}); this.bigs = new Map();
     this.bar = h('div', { class: 'rm-bar' + (isTeacher ? ' teacher' : ''), hidden: true, 'aria-label': 'Teaching room' });
     this.tileBox = h('div', { class: 'rm-tiles' }); this.ctrl = h('div', { class: 'rm-ctrl' }); this.grip = this.makeGrip();
-    this.strip = h('section', { class: 'rm-strip', hidden: true, 'aria-label': 'Cameras' }, this.grip, h('div', { class: 'rm-in' }, this.tileBox, this.ctrl, this.panel, this.chat));
+    this.strip = h('section', { class: 'rm-strip', hidden: true, 'aria-label': 'Cameras' }, this.grip, h('div', { class: 'rm-in' }, this.tileBox, this.ctrl, this.pickBox, this.panel, this.chat));
     this.unsubs = [store.on('rtc', m => this.onRtc(m)), store.on('room', m => this.onRoom(m)), store.on('board', () => this.checkLink()), store.on('participants', () => this.checkPeople())];
     this.lastTick = Date.now(); this.iv = setInterval(() => this.tick(), BEAT);
     this.onVis = () => { if (document.visibilityState !== 'visible') return; this.heardTeacher = Date.now(); this.lastTick = Date.now(); this.wakeUp(); if (this.chatOpen) this.readChat(); };
     this.onHide = () => { if (this.in || this.waiting) this.leave({ quiet: this.isTeacher }); };
-    document.addEventListener('visibilitychange', this.onVis); addEventListener('pagehide', this.onHide);
+    document.addEventListener('visibilitychange', this.onVis); addEventListener('pagehide', this.onHide); this.onMsg = e => this.onFrame(e); window.addEventListener('message', this.onMsg);
     this.draw();
   }
 
@@ -186,7 +187,7 @@ export class Room {
     if (this.dead) return;
     if (this.isTeacher && this.in) this.end(); else this.leave();
     this.dead = true; clearInterval(this.iv); for (const t of this.timers) clearTimeout(t);
-    this.unsubs.forEach(u => u()); document.removeEventListener('visibilitychange', this.onVis); removeEventListener('pagehide', this.onHide);
+    this.unsubs.forEach(u => u()); document.removeEventListener('visibilitychange', this.onVis); removeEventListener('pagehide', this.onHide); window.removeEventListener('message', this.onMsg);
   }
 
   // ---- teacher: open and close
@@ -253,7 +254,7 @@ export class Room {
     this.shut(!this.isTeacher);
   }
   shut(stayOpen = false) {
-    this.stopShare({ quiet: true });
+    this.stopShare({ quiet: true }); if (this.picker) this.picker.close(); this.pick = null; this.drawPick();
     for (const p of this.peers.values()) p.close();
     this.peers.clear(); this.tiles.clear(); this.early = []; this.tileBox.replaceChildren();
     this.stopMedia(); this.in = false; this.seated = false; if (!stayOpen) { this.open = false; this.info = null; }
@@ -652,8 +653,8 @@ export class Room {
     this.shareBody = h('div', { class: 'rm-sbody' }); this.shareTop = h('div', { class: 'rm-stop' });
     return h('section', { class: 'rm-screen', hidden: true, 'aria-label': 'Shared by the teacher' }, this.shareTop, this.shareBody);
   }
-  openShare() { if (this.isTeacher && this.in) shareDialog({ onStart: s => this.startShare(s), onPicture: f => this.onPicture(f), onPdf: f => this.onPdf(f) }); }
-  shareInfo() { const s = this.share, has = k => s.stream.getTracks().some(t => t.kind === k); return s ? { id: s.id, sid: this.shareOut.id, kind: s.kind, v: has('video'), a: has('audio') } : null; }
+  openShare() { if (this.isTeacher && this.in) shareDialog({ onStart: s => this.startShare(s), onPicture: f => this.onPicture(f), onPdf: f => this.onPdf(f), onLibrary: () => this.openLibrary() }); }
+  shareInfo() { const s = this.share; if (s && s.kind === 'lib') return { id: s.id, kind: 'lib', item: s.item, st: s.st }; const has = k => s.stream.getTracks().some(t => t.kind === k); return s ? { id: s.id, sid: this.shareOut.id, kind: s.kind, v: has('video'), a: has('audio') } : null; }
   startShare(s) {
     if (!this.isTeacher || !this.in) return s.stop();
     this.stopShare({ quiet: true }); this.share = s; s.id = uuid().slice(0, 8);
@@ -669,14 +670,15 @@ export class Room {
   stopShare({ quiet = false } = {}) {
     const s = this.share; if (!s) return; this.share = null;
     for (const p of this.peers.values()) p.syncShare(); s.stop();
-    if (!quiet) this.beat(); this.drawShare(); this.drawCtrl();
+    if (!quiet) this.beat(); this.drawShare(); this.drawCtrl(); this.drawPick();
   }
   get sharing() { return !this.screen.hidden; }
   drawShare() {
     const info = !this.in ? null : this.isTeacher ? this.shareInfo() : this.info && this.info.share, key = info ? info.id + info.kind : '';
     if (key !== this.shareKey) {
-      this.shareKey = key; if (this.shareVideo) this.shareVideo.srcObject = null; this.shareVideo = null; this.shareSig = ''; this.screen.hidden = !info;
-      if (info) {
+      this.shareKey = key; if (this.shareVideo) this.shareVideo.srcObject = null; this.shareVideo = null; this.lib = null; this.shareSig = ''; this.screen.hidden = !info;
+      if (info && info.kind === 'lib') this.drawLib(info);
+      else if (info) {
         const names = { screen: 'screen', video: 'video', sound: 'sound' }, what = names[info.kind] || 'screen';
         this.shareTop.replaceChildren(h('b', null, this.isTeacher ? `You are sharing a ${what}` : `Your teacher is sharing a ${what}`), ...(this.isTeacher ? [h('button', { class: 'btn sm rm-unshare', onclick: () => this.stopShare() }, iconEl('close', 18), 'Stop sharing')] : []));
         let el = this.isTeacher && this.share.el;
@@ -687,11 +689,62 @@ export class Room {
       } else { this.shareTop.replaceChildren(); this.shareBody.replaceChildren(); }
       this.onChange(); this.onLayout();
     }
+    if (this.lib && !this.isTeacher) this.followLib(info.st);
     if (info && !this.isTeacher && this.shareVideo) {
       const t = this.peers.get('teacher'), st = t && t.others.get(info.sid), got = st ? st.getTracks().filter(x => x.kind === 'video' ? info.v : info.a) : [], sig = got.map(x => x.id).join();
       if (got.length && sig !== this.shareSig) { this.shareSig = sig; this.shareVideo.srcObject = new MediaStream(got); this.playShare(); }
       else if (got.length && this.shareVideo.paused && this.shareTap.hidden) this.playShare();
     }
+  }
+  // ---- an item from the media library. It opens on every device by itself; the room only says which one, and where the teacher is in it
+  openLibrary() {
+    if (!this.isTeacher || !this.in || this.picker) return;
+    this.picker = libraryPicker({ onPick: x => { if (!this.in) return; this.pick = x; this.drawPick(); }, onScreen: s => this.startShare(s), onClose: () => { this.picker = null; } });
+  }
+  drawPick() {
+    const x = this.pick; this.pickBox.hidden = !x; if (!x) return this.pickBox.replaceChildren();
+    const live = !!this.share && this.share.pick === x;
+    this.pickBox.replaceChildren(itemCard(x, { live, onShare: () => this.startLib(x), onStop: () => this.stopShare(), onRemove: () => { this.pick = null; if (live) this.stopShare(); this.drawPick(); } }));
+  }
+  startLib(x) {
+    if (!this.isTeacher || !this.in) return;
+    if (x.expires && x.expires <= this.store.serverNow()) return toast('This link is out of date. Pick the item again from the Media library.', 'bad');
+    this.stopShare({ quiet: true });
+    this.share = { id: uuid().slice(0, 8), kind: 'lib', pick: x, item: cleanShared(x), st: null, stop() {} };      // (the teacher's own address stays here)
+    this.beat(); this.drawShare(); this.drawCtrl(); this.drawPick();
+  }
+  drawLib(info) {
+    const x = cleanShared(info.item), url = !x ? '' : this.isTeacher ? this.share.pick.teacherUrl : x.studentUrl, late = x && x.expires && x.expires <= this.store.serverNow();
+    this.shareBody.classList.remove('sound');
+    this.shareTop.replaceChildren(h('b', null, `${this.isTeacher ? 'You are sharing' : 'Your teacher is sharing'}: ${x ? x.title : 'an item'}`));
+    if (!url || late) { this.shareBody.replaceChildren(h('p', { class: 'rm-libno' }, late ? 'This link is out of date. Ask your teacher to share it again.' : 'This item cannot be opened here.')); return; }
+    const frame = itemFrame(url, x.title), lib = this.lib = { frame, origin: new URL(url).origin, media: x.kind === 'video' || x.kind === 'audio', sent: {}, own: null, ready: false };
+    if (this.isTeacher) this.shareTop.append(h('button', { class: 'btn sm rm-unshare', onclick: () => this.stopShare() }, iconEl('close', 18), 'Stop sharing'));
+    else { lib.tap = h('button', { class: 'btn sm rm-libtap', hidden: true, onclick: () => { lib.sent.playing = undefined; this.followLib(); } }, iconEl('volume', 18), 'Tap to start sound'); this.shareTop.append(lib.tap); }
+    frame.addEventListener('load', () => { if (this.lib === lib && !this.isTeacher) { lib.ready = true; this.followLib(); } });
+    this.shareBody.replaceChildren(frame);
+  }
+  // the item says where it is: the teacher's goes out with "room open", a student's only shows whether it follows
+  onFrame(e) {
+    const lib = this.lib, d = e.data; if (!lib || !e.source || e.source !== lib.frame.contentWindow || e.origin !== lib.origin || !d || d.src !== 'bem-library' || d.v !== 1 || d.type !== 'state') return;
+    const st = cleanState(d), now = Math.round(this.store.serverNow());
+    if (!this.isTeacher) { if (!lib.own) { lib.ready = true; lib.sent = {}; } lib.own = { ...st, at: now }; return this.followLib(); }
+    const s = this.share, was = s.st; s.st = { ...st, at: now };
+    if (was && was.playing === st.playing && was.page === st.page && (st.time === null || was.time !== null && Math.abs(st.time - this.libAt(was)) < 2)) return;
+    if (!s.soon) { s.soon = true; this.later(() => { s.soon = false; if (this.share === s) this.beat(); }, 250); }        // (many quick changes go out as one)
+  }
+  libAt(st) { return st.time + (st.playing ? Math.max(0, this.store.serverNow() - st.at) / 1000 : 0); }
+  followLib(raw) {
+    const lib = this.lib; if (raw) { const c = cleanState(raw); lib.st = { ...c, at: Number.isFinite(raw.at) ? raw.at : this.store.serverNow() }; }
+    const st = lib.st, sent = lib.sent, own = lib.own; if (!st || !lib.ready) return;
+    const tell = (action, value) => { try { lib.frame.contentWindow.postMessage({ src: 'bem-room', v: 1, type: 'ctl', action, value }, lib.origin); } catch (e) { /* the frame is gone */ } };
+    if (st.page !== null && st.page !== sent.page) tell('page', sent.page = st.page);
+    if (!lib.media) return;
+    const now = Date.now(), at = st.time === null ? null : this.libAt(st), stuck = st.playing && own && !own.playing;
+    const seek = () => { sent.seekAt = now; sent.at = { time: at, playing: st.playing, at: this.store.serverNow() }; tell('seek', at); };
+    if (sent.playing !== st.playing) { sent.playing = st.playing; sent.playAt = now; if (at !== null) seek(); tell(st.playing ? 'play' : 'pause'); }
+    else if (at !== null && !stuck && now - (sent.seekAt || 0) > 4000) { const ref = own && own.time !== null ? own : sent.at; if (!ref || Math.abs(this.libAt(ref) - at) > 2.5) seek(); }
+    lib.tap.hidden = !(stuck && now - sent.playAt > 2000);
   }
   playShare() {
     const v = this.shareVideo, tap = this.shareTap; if (!v || !v.srcObject) return;
