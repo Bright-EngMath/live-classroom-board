@@ -7,6 +7,7 @@
 import { h, uuid, toast, copyText } from './util.js';
 import { iconEl } from './icons.js';
 import { CONFIG } from '../config.js';
+import { CameraFilter, loadLook, saveLook } from './filter.js';
 
 export const MAX_STUDENTS = 2;
 const BEAT = 3000;           // the teacher repeats "room open" this often, a student repeats "I am here"
@@ -67,7 +68,7 @@ class Peer {
     pc.ontrack = ({ track }) => { if (!live()) return; this.stream.addTrack(track); this.room.showStream(this); };
     pc.oniceconnectionstatechange = () => { if (live() && pc.iceConnectionState === 'failed') this.restart(); if (live()) this.changed(); };
     pc.onconnectionstatechange = () => { if (live()) this.changed(); };
-    for (const t of this.room.stream.getTracks()) pc.addTrack(t, this.room.stream);
+    for (const t of this.room.sendTracks()) pc.addTrack(t, this.room.stream);
     this.room.showStream(this);
   }
   get up() { const s = this.pc.connectionState || this.pc.iceConnectionState; return s === 'connected' || s === 'completed'; }
@@ -132,9 +133,13 @@ export class Room {
     this.open = false; this.info = null;           // info: the teacher's latest list { sid, at, seats: [{ id, cid, name, mic, cam }] }
     this.in = false; this.stream = null; this.mic = true; this.cam = true; this.msg = null;
     this.peers = new Map(); this.tiles = new Map(); this.early = []; this.out = new Set(); this.heard = new Map(); this.timers = new Set();
+    // the camera filter is the teacher's: outTrack is the filtered picture that is shown and sent while it is on
+    this.look = isTeacher ? loadLook() : { on: false }; this.outTrack = null; this.viewStream = null; this.lookQ = Promise.resolve(); this.lookOpen = false;
+    this.filter = isTeacher ? new CameraFilter({ onFail: () => this.filterFailed() }) : null;
+    this.lookPanel = isTeacher ? this.makeLookPanel() : null;
     this.bar = h('div', { class: 'rm-bar' + (isTeacher ? ' teacher' : ''), hidden: true, 'aria-label': 'Teaching room' });
     this.tileBox = h('div', { class: 'rm-tiles' }); this.ctrl = h('div', { class: 'rm-ctrl' });
-    this.strip = h('section', { class: 'rm-strip', hidden: true, 'aria-label': 'Cameras' }, this.tileBox, this.ctrl);
+    this.strip = h('section', { class: 'rm-strip', hidden: true, 'aria-label': 'Cameras' }, this.tileBox, this.ctrl, this.lookPanel);
     this.unsubs = [store.on('rtc', m => this.onRtc(m)), store.on('room', m => this.onRoom(m)), store.on('board', () => this.checkLink()), store.on('participants', () => this.checkPeople())];
     this.lastTick = Date.now(); this.iv = setInterval(() => this.tick(), BEAT);
     this.onVis = () => { if (document.visibilityState !== 'visible') return; this.heardTeacher = Date.now(); this.lastTick = Date.now(); this.wakeUp(); };
@@ -276,7 +281,7 @@ export class Room {
   // ---- this device's camera and microphone
   async takeMedia() {
     this.busy = true; this.msg = null; this.draw();
-    try { this.setStream(await openMedia()); return !this.dead || (this.stopMedia(), false); }
+    try { this.setStream(await openMedia()); await this.applyFilter(); return !this.dead || (this.stopMedia(), false); }
     catch (e) { if (e !== 'unsupported') console.warn('camera', e && e.name); this.msg = { text: mediaError(e), camera: true }; return false; }
     finally { this.busy = false; if (!this.dead) this.draw(); }
   }
@@ -286,11 +291,12 @@ export class Room {
     this.hasMic = s.getAudioTracks().length > 0; this.hasCam = s.getVideoTracks().length > 0;
     if (!this.hasMic) this.mic = false; if (!this.hasCam) this.cam = false;
   }
-  stopMedia() { const s = this.stream; this.stream = null; if (s) for (const t of s.getTracks()) { t.onended = null; t.stop(); } this.mic = this.cam = true; this.lost = false; }
+  stopMedia() { if (this.filter) this.filter.stop(); this.outTrack = this.viewStream = null; this.lookOpen = false; const s = this.stream; this.stream = null; if (s) for (const t of s.getTracks()) { t.onended = null; t.stop(); } this.mic = this.cam = true; this.lost = false; }
   // iPads and phones take the camera away when the page goes to the background: take it back and give it to the links that are already up
   async wakeUp() {
     if (!this.in || this.waking || document.visibilityState !== 'visible') return;
     for (const v of this.tileBox.querySelectorAll('video')) this.play(v);
+    if (this.filter && this.filter.video) this.play(this.filter.video);
     if (!this.stream.getTracks().some(t => t.readyState === 'ended')) return;
     this.waking = true;
     try {
@@ -298,7 +304,8 @@ export class Room {
       if (!this.in || this.stream !== old) { s.getTracks().forEach(t => t.stop()); return; }
       for (const t of old.getTracks()) { t.onended = null; t.stop(); }
       this.setStream(s); this.lost = false;
-      for (const p of this.peers.values()) for (const t of s.getTracks()) {
+      await this.applyFilter();
+      for (const p of this.peers.values()) for (const t of this.sendTracks()) {
         const tr = p.pc.getTransceivers().find(x => (x.sender.track ? x.sender.track.kind : x.receiver.track && x.receiver.track.kind) === t.kind);
         if (tr) await tr.sender.replaceTrack(t).catch(() => {}); else p.pc.addTrack(t, s);
       }
@@ -309,9 +316,44 @@ export class Room {
     if (!this.in) return;
     this[kind] = !this[kind];
     for (const t of kind === 'mic' ? this.stream.getAudioTracks() : this.stream.getVideoTracks()) t.enabled = this[kind];
+    if (kind === 'cam' && this.outTrack) this.outTrack.enabled = this.cam;
     this.tell(); this.drawCtrl(); this.drawTiles();
   }
   tell() { if (this.isTeacher) { Object.assign(this.info.seats[0], { mic: this.mic, cam: this.cam }); this.beat(); } else this.hi(); }
+
+  // ---- the camera filter
+  sendTracks() { const s = this.stream; return !s ? [] : this.outTrack ? [...s.getAudioTracks(), this.outTrack] : s.getTracks(); }
+  // one change at a time, so quick taps cannot cross each other
+  applyFilter() { return this.lookQ = this.lookQ.then(() => this.swapPicture()).catch(e => console.warn('filter', e)); }
+  async swapPicture() {
+    if (!this.filter) return;
+    const stream = this.stream, raw = stream && stream.getVideoTracks()[0];
+    let out = null;
+    if (raw && this.look.on && raw.readyState !== 'ended') {
+      try { out = await this.filter.start(raw, this.look); }
+      catch (e) { console.warn('filter', e && e.message); if (this.stream === stream) { this.look.on = false; this.say('The filter does not work on this device. Your normal camera is being used.'); } }
+    } else this.filter.stop();
+    if (this.stream !== stream || !raw) { this.filter.stop(); this.outTrack = this.viewStream = null; return; }
+    if (out) out.enabled = this.cam;
+    this.outTrack = out; this.viewStream = out ? new MediaStream([out]) : null;
+    const send = out || raw;
+    for (const p of this.peers.values()) {
+      const tr = p.pc.getTransceivers().find(x => (x.sender.track ? x.sender.track.kind : x.receiver.track && x.receiver.track.kind) === 'video');
+      if (tr) await tr.sender.replaceTrack(send).then(() => p.cap(), () => {}); else p.pc.addTrack(send, stream);
+    }
+    if (this.in) { this.drawCtrl(); this.drawTiles(); }
+  }
+  setFilter(on) { this.look.on = on; saveLook(this.look); if (!on) this.lookOpen = false; this.drawCtrl(); return this.applyFilter(); }
+  filterFailed() { this.look.on = false; this.lookOpen = false; this.applyFilter(); this.say('The filter stopped. Your normal camera is being used.'); }
+  makeLookPanel() {
+    const row = (key, label, min, max) => {
+      const input = h('input', { type: 'range', min, max, step: 1, 'aria-label': label });
+      input.value = this.look[key];
+      input.addEventListener('input', () => { this.look[key] = Number(input.value); this.filter.set(this.look); saveLook(this.look); });
+      return h('label', null, h('span', null, label), input);
+    };
+    return h('div', { class: 'rm-look', hidden: true }, row('smooth', 'Smooth skin', 0, 100), row('bright', 'Brighter', 0, 100), row('warm', 'Cool or warm', -50, 50));
+  }
 
   // ---- what is on the screen
   say(text) { this.msg = { text }; this.draw(); }
@@ -325,6 +367,7 @@ export class Room {
     if (!this.isTeacher && this.open && !this.in) kids.push(h('div', { class: 'rm-join' }, h('b', null, 'Your teacher opened the room.'), b(this.busy ? 'Starting…' : 'Join with camera', 'cam', () => this.join(), 'primary')));
     this.bar.replaceChildren(...kids); this.bar.hidden = !kids.length; this.bar.classList.toggle('has-msg', !!this.msg);
     this.strip.hidden = !this.in;
+    if (this.lookPanel && !this.in) this.lookPanel.hidden = true;
     if (this.in) { this.drawCtrl(); this.drawTiles(); } else this.ctrl.replaceChildren();
     this.onChange();
   }
@@ -332,7 +375,13 @@ export class Room {
     const b = (label, ic, on, fn, cls = '') => h('button', { class: 'rm-b ' + cls, 'aria-pressed': on === null ? null : String(on), onclick: fn }, iconEl(ic, 22), h('span', null, label));
     const mic = b(this.hasMic ? (this.mic ? 'Mic on' : 'Mic off') : 'No mic', this.mic ? 'mic' : 'micoff', this.mic, () => this.toggle('mic'), this.mic ? '' : 'off'); mic.disabled = !this.hasMic;
     const cam = b(this.hasCam ? (this.cam ? 'Camera on' : 'Camera off') : 'No camera', this.cam ? 'cam' : 'camoff', this.cam, () => this.toggle('cam'), this.cam ? '' : 'off'); cam.disabled = !this.hasCam;
-    this.ctrl.replaceChildren(mic, cam, ...(this.isTeacher && this.keyButton ? [this.keyButton('rm-b rm-key')] : []),
+    const look = [];
+    if (this.isTeacher && this.hasCam) {
+      look.push(b(this.look.on ? 'Filter on' : 'Filter off', 'filter', this.look.on, () => this.setFilter(!this.look.on), this.look.on ? 'lit' : ''));
+      if (this.look.on) look.push(b('Adjust', 'sliders', this.lookOpen, () => { this.lookOpen = !this.lookOpen; this.drawCtrl(); }, this.lookOpen ? 'lit' : ''));
+    }
+    if (this.lookPanel) this.lookPanel.hidden = !(this.lookOpen && this.look.on && this.hasCam);
+    this.ctrl.replaceChildren(mic, cam, ...look, ...(this.isTeacher && this.keyButton ? [this.keyButton('rm-b rm-key')] : []),
       this.isTeacher ? this.endButton('rm-b end') : b('Leave', 'logout', null, () => this.leave(), 'end'));
   }
   // two taps end the room, so a stray touch does not
@@ -363,7 +412,8 @@ export class Room {
     if (!this.in || this.dead) return;
     const seats = (this.info && this.info.seats) || [], order = [];
     const own = this.tile(this.me, true); own.name.textContent = 'You';
-    if (own.video.srcObject !== this.stream) { own.video.srcObject = this.stream; this.play(own.video); }
+    const mine = this.viewStream || this.stream;
+    if (own.video.srcObject !== mine) { own.video.srcObject = mine; this.play(own.video); }
     const camLost = this.lost || (this.stream && this.stream.getVideoTracks().some(t => t.readyState === 'ended'));
     this.note(own, camLost ? h('button', { class: 'rm-try', onclick: () => this.wakeUp() }, 'Turn camera back on') : !this.cam ? (this.hasCam ? 'Camera off' : 'No camera') : !this.isTeacher && !this.seated ? 'Joining…' : '');
     own.mic.hidden = this.mic; order.push(own.el);

@@ -48,6 +48,8 @@ const P = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   eyeoff: '<path d="M2 12s4-7 10-7c2 0 3.800.7 5.300 1.700M22 12s-4 7-10 7c-2 0-3.800-.7-5.300-1.700"/><path d="M9.900 9.900a3 3 0 004.200 4.200"/><path d="M3 3l18 18"/>',
   cam: '<path d="M3 7h12v10H3z"/><path d="M15 11l6-4v10l-6-4z"/>',
+  filter: '<path d="M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM18 3v6M15 6h6"/>',
+  sliders: '<path d="M4 7h16M4 17h16M9 4v6M15 14v6"/>',
   camoff: '<path d="M3 7h12v10H3z"/><path d="M15 11l6-4v10l-6-4zM4 3l16 18"/>',
   mic: '<path d="M9 3h6v10H9z"/><path d="M5 11v2h0a7 5 0 0014 0v-2M12 18v3"/>',
   micoff: '<path d="M9 3h6v10H9z"/><path d="M5 11v2h0a7 5 0 0014 0v-2M12 18v3M4 3l16 18"/>',
